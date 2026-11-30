@@ -7,7 +7,7 @@ A local control panel for AI agent skills. It scans the skill folders of OpenBot
 [![CI](https://github.com/fanuuyh/skills-console/actions/workflows/ci.yml/badge.svg)](https://github.com/fanuuyh/skills-console/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/fanuuyh/skills-console/actions/workflows/codeql.yml/badge.svg)](https://github.com/fanuuyh/skills-console/actions/workflows/codeql.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.8%2B-blue.svg)](https://www.python.org/downloads/)
+[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 
 ![Skills Console 界面](docs/screenshot.png)
 
@@ -22,7 +22,7 @@ A local control panel for AI agent skills. It scans the skill folders of OpenBot
 
 ## 快速开始
 
-要求 **Python 3.8 或更新版本**，无第三方依赖、无需联网。
+要求 **Python 3.10 或更新版本**，无第三方依赖、无需联网。
 
 ### Windows
 
