@@ -80,3 +80,15 @@ jobs:
           curl -fsS "http://127.0.0.1:17999/api/inventory" > inventory.json
           python -c "import json;d=json.load(open('inventory.json',encoding='utf-8'));print('inventory keys:',sorted(d))"
           kill "$pid"
+
+  ci-passed:
+    name: CI passed
+    runs-on: ubuntu-latest
+    needs: [lint, test, smoke]
+    if: always()
+    steps:
+      - name: Check all jobs succeeded
+        run: |
+          [ "${{ needs.lint.result }}" = success ]
+          [ "${{ needs.test.result }}" = success ]
+          [ "${{ needs.smoke.result }}" = success ]
