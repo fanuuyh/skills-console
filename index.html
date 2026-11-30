@@ -1,0 +1,1028 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skills 管理台 · OpenBot</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --panel2:#1c2230; --line:#283040;
+    --text:#e6edf3; --dim:#9aa7b8; --accent:#4f9cf9; --accent2:#39c5a3;
+    --warn:#e2b93b; --bad:#f0605d;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:14px/1.55 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;}
+  a{color:var(--accent);text-decoration:none}
+  button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);
+    background:var(--panel2);color:var(--text);padding:6px 11px;transition:.15s}
+  button:hover{border-color:#3d4a60;background:#232c3b}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#06121f;font-weight:600}
+  button.primary:hover{filter:brightness(1.08)}
+  button.danger{color:var(--bad);border-color:#4a2a2c}
+  button.danger:hover{background:#2a1a1c;border-color:#6b3436}
+  button:disabled{opacity:.6;cursor:default}
+  header{display:flex;align-items:center;gap:14px;padding:14px 20px;
+    border-bottom:1px solid var(--line);background:#10151d;position:sticky;top:0;z-index:20}
+  header h1{font-size:16px;margin:0;font-weight:650;letter-spacing:.2px}
+  header .hint{color:var(--dim);font-size:12px}
+  header .spacer{flex:1}
+  .search{width:min(360px,42vw);padding:7px 12px;border-radius:9px;border:1px solid var(--line);
+    background:var(--panel);color:var(--text);outline:none}
+  .search:focus{border-color:var(--accent)}
+  .layout{display:flex;min-height:calc(100vh - 58px)}
+  aside{width:262px;flex:none;border-right:1px solid var(--line);padding:12px 10px;
+    background:#111720;overflow:auto;max-height:calc(100vh - 58px);position:sticky;top:58px}
+  aside .group{color:var(--dim);font-size:11px;letter-spacing:.08em;text-transform:uppercase;
+    margin:14px 8px 6px}
+  .navitem{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;
+    width:100%;border:0;background:transparent;text-align:left;color:#c6d2e0;font-size:13px}
+  .navitem:hover{background:#1a2230}
+  .navitem.active{background:#1d2a3d;color:#fff;box-shadow:inset 2px 0 0 var(--accent)}
+  .navitem .cnt{margin-left:auto;color:var(--dim);font-size:11px;
+    background:#1b2330;padding:1px 7px;border-radius:99px}
+  .navitem .dot{width:7px;height:7px;border-radius:50%;background:#3d4a60;flex:none}
+  .navitem.active .dot{background:var(--accent)}
+  main{flex:1;padding:16px 20px 60px;min-width:0}
+  .stats{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+  .stat{background:var(--panel);border:1px solid var(--line);border-radius:11px;
+    padding:9px 14px;min-width:104px}
+  .stat b{display:block;font-size:19px;line-height:1.2}
+  .stat span{color:var(--dim);font-size:11.5px}
+  .pathbar{display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);
+    border-radius:10px;padding:9px 12px;margin-bottom:14px;font-size:12.5px;color:var(--dim);
+    font-family:Consolas,monospace;word-break:break-all}
+  .pathbar b{color:var(--text);font-family:inherit}
+  .folder-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:14px;color:var(--dim)}
+  .folder-actions:empty{display:none}
+  .folder-actions select{font:inherit;padding:6px 9px;border:1px solid var(--line);border-radius:8px;
+    background:var(--panel2);color:var(--text);max-width:100%}
+  .filter-panel{background:var(--panel);border:1px solid var(--line);
+    border-radius:10px;padding:10px 12px;margin-bottom:14px}
+  .category-chips,.filter-actions,.batch-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .category-chips button{padding:3px 9px;border-radius:99px;font-size:12px}
+  .category-chips button[aria-pressed=true]{color:#b9daff;border-color:var(--accent);background:#1d2f49}
+  .category-chips span,.filter-actions label,#matchCount{color:var(--dim);font-size:12px}
+  .filter-actions{margin-top:9px;gap:8px}
+  .filter-actions select{font:inherit;color:var(--text);background:var(--panel2);
+    border:1px solid var(--line);border-radius:8px;padding:5px 7px}
+  .filter-actions button{font-size:12px}
+  .batch-actions{margin-left:auto}
+  .category-tag{font-size:inherit;color:#a7c9ff;background:#18263a}
+  .modal-note{color:var(--warn);font-size:12px;margin:8px 0}
+  .batch-list{font-size:12.5px;padding-inline-start:20px;overflow-wrap:anywhere}
+  .batch-list li+li{margin-top:5px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:13px 14px;
+    display:flex;flex-direction:column;gap:8px;transition:.15s}
+  .card:hover{border-color:#35435a;background:#171e28}
+  .card.off{opacity:.72;border-style:dashed}
+  .card.off h3{color:#a8b4c4}
+  .card h3{margin:0;font-size:14.5px;font-weight:620;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+  .card h3 .slug{font-size:11px;color:var(--dim);font-family:Consolas,monospace;font-weight:400}
+  .desc{color:#b6c3d4;font-size:12.8px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+  .desc.open{-webkit-line-clamp:unset;overflow:visible}
+  .meta{display:flex;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--dim)}
+  .tag{background:#1b2330;border:1px solid #263041;border-radius:99px;padding:1px 8px}
+  .tag.scope{color:#8fb8ff;border-color:#2a3a55;background:#16202f}
+  .tag.warn{color:var(--warn);border-color:#3d3520;background:#241f11}
+  .tag.ok{color:var(--accent2);border-color:#1e3d36;background:#12241f}
+  .tag.bad{color:var(--bad);border-color:#3f2224;background:#241315}
+  .card .path{font-family:Consolas,monospace;font-size:10.8px;color:#718096;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+  .card .path:hover{color:var(--accent)}
+  .card .btns{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto}
+  .card .btns button{padding:4px 9px;font-size:12px;border-radius:7px}
+  .injection-toggle{display:inline-flex;align-items:center;gap:6px}
+  .injection-toggle::before{content:"";width:22px;height:12px;border-radius:8px;
+    background:radial-gradient(circle at 6px 50%,#c6d2e0 0 3px,transparent 4px),#334155}
+  .injection-toggle[aria-checked=true]::before{
+    background:radial-gradient(circle at 16px 50%,#e6edf3 0 3px,transparent 4px),#247655}
+  .injection-toggle[aria-pressed=mixed]::before{
+    background:radial-gradient(circle at 11px 50%,#e6edf3 0 3px,transparent 4px),#79601d}
+  .empty{color:var(--dim);padding:36px 6px;text-align:center}
+  .overlay{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;
+    z-index:50;padding:20px}
+  .overlay.on{display:flex}
+  .modal{background:var(--panel);border:1px solid var(--line);border-radius:14px;width:min(560px,96vw);
+    max-height:88vh;overflow:auto;padding:18px 20px}
+  .modal h2{margin:0 0 4px;font-size:16px}
+  .modal p.sub{margin:0 0 14px;color:var(--dim);font-size:12.5px}
+  .modal label.f{display:block;font-size:12px;color:var(--dim);margin:12px 0 5px}
+  .modal input[type=text],.modal textarea,.modal select{width:100%;padding:8px 10px;border-radius:8px;
+    border:1px solid var(--line);background:#0f141c;color:var(--text);font:inherit;outline:none}
+  .modal textarea{min-height:88px;resize:vertical;font-family:Consolas,monospace;font-size:12px}
+  .targets{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;max-height:230px;overflow:auto}
+  .targets label{display:flex;gap:7px;align-items:center;background:#0f141c;border:1px solid var(--line);
+    padding:6px 9px;border-radius:8px;font-size:12.5px;cursor:pointer}
+  .targets label:hover{border-color:#38465c}
+  .modal .row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;align-items:center}
+  .modal .row .left{margin-right:auto;color:var(--dim);font-size:12px}
+  .modal details{margin-top:12px;color:var(--dim);font-size:12.5px}
+  .modal details summary{cursor:pointer}
+  .chk{display:flex;gap:7px;align-items:center;font-size:12.5px;color:#c6d2e0}
+  #toast{position:fixed;right:18px;bottom:18px;display:flex;flex-direction:column;gap:8px;z-index:80}
+  .toast{background:#1c2532;border:1px solid #35c;border-left:3px solid var(--accent);
+    padding:9px 14px;border-radius:9px;font-size:13px;box-shadow:0 8px 24px #000a;max-width:420px}
+  .toast.bad{border-color:#733;border-left-color:var(--bad)}
+  .toast.ok{border-color:#255;border-left-color:var(--accent2)}
+  .locations{font-size:12px;color:#9aa7b8}
+  .locations summary{cursor:pointer}
+  .locations.catalog summary{color:var(--accent);font-weight:600;padding:4px 0}
+  .locations .path{cursor:text;overflow-wrap:anywhere;white-space:normal}
+  .locations .source-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 0}
+  .locations .source-row button{flex:none;padding:3px 7px;font-size:11.5px}
+  @media (max-width:900px){aside{width:min(220px,34vw)}.cards{grid-template-columns:minmax(0,1fr)}}
+  @media (max-width:660px){
+    header{flex-wrap:wrap;gap:8px}.search{width:100%;order:1}.layout{display:block}
+    aside{position:static;width:100%;max-height:210px;border-right:0;border-bottom:1px solid var(--line)}
+    main{padding-inline:12px}
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Skills 管理台</h1>
+  <span class="hint" id="stamp"></span>
+  <span class="spacer"></span>
+  <input class="search" id="q" aria-label="搜索技能" aria-describedby="matchCount" placeholder="搜名称、介绍、路径或拼音…">
+  <button id="btnCreate">+ 新建技能</button>
+  <button id="btnFromPath" title="添加整个文件夹并识别其中的技能">+ 从文件夹…</button>
+  <button id="btnRefresh" title="重新扫描磁盘">↻ 扫描</button>
+  <button id="btnStop" class="danger" title="停止服务">停止</button>
+</header>
+
+<div class="layout">
+  <aside id="nav"></aside>
+  <main>
+    <div class="stats" id="stats"></div>
+    <div class="pathbar" id="pathbar"></div>
+    <div class="folder-actions" id="folderActions"></div>
+    <section class="filter-panel" id="skillFilters" aria-label="筛选与批量开关" hidden>
+      <div class="category-chips" id="categoryFilters" role="group" aria-label="技能分类"></div>
+      <div class="filter-actions">
+        <label for="injectionFilter">注入状态</label>
+        <select id="injectionFilter">
+          <option value="all">全部</option>
+          <option value="on">已开启</option>
+          <option value="off">已关闭</option>
+        </select>
+        <button type="button" id="clearFilters">清除筛选</button>
+        <span id="matchCount" role="status"></span>
+        <div class="batch-actions">
+          <button type="button" id="batchOn" title="开启当前筛选结果">全部开启</button>
+          <button type="button" id="batchOff" class="danger" title="关闭当前筛选结果">全部关闭</button>
+        </div>
+      </div>
+      <p class="modal-note" id="categoryError" hidden></p>
+    </section>
+    <div id="tools" style="display:none;margin:-4px 0 12px;align-items:center;gap:14px;font-size:12.5px;color:#9aa7b8">
+      <label class="chk"><input type="checkbox" id="dedupe" checked> 合并相同技能说明</label>
+      <span id="dedupeHint"></span>
+    </div>
+    <div class="cards" id="cards"></div>
+  </main>
+</div>
+
+<div class="overlay" id="ovInstall">
+  <div class="modal">
+    <h2 id="instTitle">装到哪些 agent</h2>
+    <p class="sub" id="instSub"></p>
+    <label class="f">目标目录名（就是技能文件夹名字）</label>
+    <input type="text" id="instAs" placeholder="my-skill">
+    <div class="targets" id="instTargets"></div>
+    <div class="row">
+      <label class="chk left"><input type="checkbox" id="instOverwrite"> 覆盖同名</label>
+      <button onclick="closeModals()">取消</button>
+      <button class="primary" id="instGo">复制</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="ovCreate">
+  <div class="modal">
+    <h2>新建技能</h2>
+    <p class="sub">在目标位置建一个带 SKILL.md 骨架的目录，之后让它自己的 agent 去补内容。</p>
+    <label class="f">放到哪里</label>
+    <select id="crTarget"></select>
+    <label class="f">目录名（字母/数字/-/_）</label>
+    <input type="text" id="crSlug" placeholder="my-skill">
+    <label class="f">显示名</label>
+    <input type="text" id="crName" placeholder="我的技能">
+    <label class="f">一句话介绍（写清什么时候用）</label>
+    <input type="text" id="crDesc" placeholder="用于……时；不做……">
+    <label class="f">正文（可留空，之后补）</label>
+    <textarea id="crBody" placeholder="## 步骤&#10;1. …"></textarea>
+    <div class="row">
+      <button onclick="closeModals()">取消</button>
+      <button class="primary" id="crGo">创建</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="ovFromPath">
+  <form class="modal" id="fpForm">
+    <h2>添加技能文件夹</h2>
+    <p class="sub">自动识别文件夹及子目录中的 SKILL.md，并按文件夹分组显示。勾选 agent 可同时安装。</p>
+    <label class="f" for="fpPath">本机文件夹路径</label>
+    <input type="text" id="fpPath" placeholder="D:\skills\my-collection" required>
+    <label class="f">同时装到 agent（可选）</label>
+    <div class="targets" id="fpTargets"></div>
+    <details id="fpOptions">
+      <summary>单个技能的安装选项</summary>
+      <label class="f" for="fpAs">安装目录名</label>
+      <input type="text" id="fpAs" placeholder="沿用原目录名">
+      <label class="chk"><input type="checkbox" id="fpOverwrite"> 覆盖同名技能</label>
+    </details>
+    <div class="row">
+      <button type="button" onclick="closeModals()">取消</button>
+      <button class="primary" id="fpGo" type="submit">添加文件夹</button>
+    </div>
+  </form>
+</div>
+
+<div class="overlay" id="ovCategory">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="categoryTitle">
+    <h2 id="categoryTitle">编辑技能分类</h2>
+    <p class="sub" id="categorySkill"></p>
+    <div class="targets" id="categoryChoices" role="group" aria-label="选择 1 到 2 个分类"></div>
+    <div class="row">
+      <button class="left" type="button" id="categoryReset">恢复自动分类</button>
+      <button type="button" onclick="closeModals()">取消</button>
+      <button class="primary" type="button" id="categorySave">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="ovBatch">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="batchTitle">
+    <h2 id="batchTitle"></h2>
+    <p class="sub" id="batchSummary" role="status"></p>
+    <ul class="modal-note batch-list" id="batchReminders" hidden></ul>
+    <ul class="batch-list" id="batchErrors" hidden></ul>
+    <div class="row">
+      <button type="button" id="batchCancel" onclick="closeModals()">取消</button>
+      <button type="button" id="batchConfirm" class="primary"></button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+const state = {
+  data:null, view:'overview', q:'', categories:new Set(), status:'all', dedupe:true,
+  visibleSkills:[], folderAgent:'', changingInjection:false, openSources:new Set(),
+};
+
+const el = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function toast(msg, kind){
+  const d = document.createElement('div');
+  d.className = 'toast ' + (kind || '');
+  d.textContent = msg;
+  el('toast').appendChild(d);
+  setTimeout(() => d.remove(), kind === 'bad' ? 7000 : 3800);
+}
+
+async function api(path, body){
+  const opts = body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {};
+  const r = await fetch(path, opts);
+  return r.json();
+}
+
+function platformCopies(id){
+  const platform = state.data.platforms.find(item => item.id === id);
+  if (!platform) return [];
+  const skills = [...platform.skills];
+  if (id === 'openbot') {
+    for (const agent of state.data.agents) skills.push(...agent.skills);
+    for (const global of state.data.globals) skills.push(...global.skills);
+    skills.push(...state.data.store, ...state.data.managed);
+  }
+  return skills.map(skill => ({...skill, platform:platform.label, aliases:platform.aliases}));
+}
+
+function allCopies(){
+  return [
+    ...state.data.platforms.flatMap(platform => platformCopies(platform.id)),
+    ...state.data.folders.flatMap(folder => folder.skills),
+  ];
+}
+
+function skillKey(skill){
+  return skill.hash || (skill.scope + '|' + (skill.definition || skill.path));
+}
+
+function dedupeList(list){
+  const map = new Map();
+  const priority = s => (s.injection ? 2 : 0) + (s.readOnly ? 0 : 1);
+  for (const s of list){
+    const key = skillKey(s);
+    const locations = [{
+      label: [s.platform, s.scopeLabel].filter(Boolean).join(' · '),
+      path: s.definition || s.path,
+      injection: s.injection,
+    }, ...(s.locations || [])];
+    if (!map.has(key)) {
+      map.set(key, {...s, locations, searchCopies:[s]});
+    } else {
+      const group = map.get(key);
+      group.searchCopies.push(s);
+      for (const location of locations) {
+        if (!group.locations.some(item => item.path === location.path
+          && (item.injection ? injectionKey(item.injection) : '') === (location.injection ? injectionKey(location.injection) : ''))) {
+          group.locations.push(location);
+        }
+      }
+      if (priority(s) > priority(group)) {
+        map.set(key, {...s, locations:group.locations, searchCopies:group.searchCopies});
+      }
+    }
+  }
+  return [...map.values()];
+}
+
+function filtered(list){
+  const normalize = value => value.normalize('NFKC').toLowerCase();
+  const q = normalize(state.q.trim());
+  if (!q) return list;
+  const terms = q.split(/\s+/);
+  return list.filter(s => {
+    const copies = s.searchCopies || [s];
+    const fields = copies.flatMap(copy => [
+      copy.name, copy.slug, copy.description, copy.platform, copy.aliases, copy.searchAliases,
+      copy.scopeLabel, copy.relativePath, copy.definition, copy.path, ...(copy.categories || []),
+    ]);
+    const searchable = normalize(fields.filter(Boolean).join(' '));
+    return terms.every(term => searchable.includes(term) || (/^[a-z]+$/.test(term) && copies.some(
+      copy => copy.pinyin?.includes(term) || copy.pinyinInitials?.includes(term),
+    )));
+  });
+}
+
+function injectionLocations(skill){
+  const primary = skill.injection ? [{injection:skill.injection, label:skill.scopeLabel}] : [];
+  return primary.concat((skill.locations || []).filter(location => location.injection));
+}
+
+function skillStatus(skill){
+  const locations = injectionLocations(skill);
+  if (!locations.length) return 'none';
+  return locations.some(location => location.injection.enabled !== false) ? 'on' : 'off';
+}
+
+function renderFilters(list){
+  const categoryNames = state.data.categoryNames || [];
+  const selected = state.categories;
+  const categoryCounts = Object.fromEntries(categoryNames.map(name => [name, 0]));
+  const statusCounts = {all:0, on:0, off:0};
+  const result = [];
+  for (const skill of filtered(list)){
+    const status = skillStatus(skill);
+    const categories = skill.categories || [];
+    const matchesCategory = !selected.size || categories.some(name => selected.has(name));
+    if (matchesCategory){
+      statusCounts.all++;
+      if (status !== 'none') statusCounts[status]++;
+    }
+    if (state.status !== 'all' && status !== state.status) continue;
+    for (const name of categories) categoryCounts[name]++;
+    if (matchesCategory) result.push(skill);
+  }
+  el('skillFilters').hidden = false;
+  el('categoryFilters').innerHTML = categoryNames.map(name =>
+    `<button type="button" data-category="${esc(name)}" aria-pressed="${selected.has(name)}">${esc(name)} <span>${categoryCounts[name]}</span></button>`
+  ).join('');
+  const statusLabels = {all:'全部', on:'已开启', off:'已关闭'};
+  for (const option of el('injectionFilter').options){
+    option.textContent = `${statusLabels[option.value]}（${statusCounts[option.value]}）`;
+  }
+  el('injectionFilter').value = state.status;
+  el('matchCount').textContent = `显示 ${result.length} / ${list.length} 项`;
+  el('clearFilters').disabled = !state.q && !selected.size && state.status === 'all';
+  el('batchOn').disabled = el('batchOff').disabled = !result.length;
+  el('categoryError').textContent = state.data.categoryError || '';
+  el('categoryError').hidden = !state.data.categoryError;
+  return result;
+}
+
+function renderNav(){
+  const d = state.data;
+  const rows = [];
+  rows.push(`<div class="group">总览</div>`);
+  rows.push(navItem('overview','全部技能', d.stats.copies));
+  rows.push('<div class="group">按工具</div>');
+  for (const platform of d.platforms) {
+    rows.push(navItem('platform:'+platform.id, platform.label, platform.count));
+  }
+  if (d.folders?.length || d.folderError) {
+    rows.push('<div class="group">技能文件夹</div>');
+    for (const folder of d.folders || []) {
+      rows.push(navItem('folder:'+folder.id, folder.name, folder.skills.length));
+    }
+    if (d.folderError) rows.push('<div class="group">' + esc(d.folderError) + '</div>');
+  }
+  rows.push(`<div class="group">共享位置</div>`);
+  for (const g of d.globals) rows.push(navItem(g.scope, g.label.replace('全局 ',''), g.skills.length));
+  rows.push(navItem('store','技能库', d.store.length));
+  rows.push(navItem('managed','OpenBot 内置模板', d.managed.length));
+  rows.push(`<div class="group">Agent（${d.agents.length}）</div>`);
+  for (const a of d.agents) {
+    rows.push(navItem('agent:'+a.id, a.name + (a.title ? ' · ' + a.title : ''), a.skills.length));
+  }
+  el('nav').innerHTML = rows.join('');
+}
+
+function navItem(key, label, count){
+  const active = state.view === key ? ' active' : '';
+  return `<button class="navitem${active}" data-view="${esc(key)}"${active ? ' aria-current="page"' : ''}><span class="dot"></span>
+    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(label)}</span>
+    <span class="cnt">${count}</span></button>`;
+}
+
+function renderFolderActions(folder, copy){
+  const options = folder.copies.map(a => `<option value="${esc(a.agentId)}"${a === copy ? ' selected' : ''}>${esc(a.name)}（${a.skills.length} 项）</option>`);
+  const enabled = copy?.skills.filter(s => s.injection.enabled === true).length || 0;
+  const inactive = copy?.skills.filter(s => s.injection.enabled === false).length || 0;
+  return `<select id="folderAgent" aria-label="查看文件夹中的技能">
+      <option value="">文件夹全部技能（${folder.skills.length} 项）</option>${options.join('')}
+    </select>
+    ${folder.available ? '<button data-folder-action="install">装到…</button><button data-folder-action="open">打开源文件夹</button>' : ''}
+    ${copy ? `<button data-folder-action="enable" ${enabled === copy.skills.length ? 'disabled' : ''}>整组开启</button>
+      <button data-folder-action="disable" ${inactive === copy.skills.length ? 'disabled' : ''}>整组关闭</button>` : ''}`;
+}
+
+function render(){
+  const d = state.data;
+  if (!d){ el('cards').innerHTML = '<div class="empty">读取中…</div>'; return; }
+  el('stamp').textContent = '扫描于 ' + d.generatedAt;
+  renderNav();
+
+  el('stats').innerHTML = [
+    ['Agent', d.stats.agents],
+    ['技能来源', d.stats.copies],
+    ['去重后', d.stats.unique],
+    ['技能库', d.stats.store],
+    ['内置模板', d.stats.managed],
+  ].map(([k,v]) => `<div class="stat"><b>${v}</b><span>${k}</span></div>`).join('');
+
+  let list = [], pathInfo = '', titleNote = '';
+  const folder = d.folders?.find(item => 'folder:'+item.id === state.view);
+  const folderCopy = folder?.copies.find(a => a.agentId === state.folderAgent);
+  const catalog = state.view === 'store' || state.view === 'managed' || Boolean(folder && !folderCopy);
+  const groupedView = state.view === 'overview' || state.view.startsWith('platform:');
+
+  el('folderActions').innerHTML = '';
+  if (folder){
+    list = folderCopy ? folderCopy.skills : folder.skills;
+    pathInfo = `<b>${esc(folder.name)}</b> ｜ ${esc(folder.path)}${folder.available ? '' : ' ｜ 源文件夹不可用'}`;
+    el('folderActions').innerHTML = renderFolderActions(folder, folderCopy);
+  } else if (state.view === 'overview'){
+    list = allCopies();
+    pathInfo = '<b>全部技能</b> ｜ ' + d.platforms.map(p => esc(p.label)).join(' · ');
+  } else if (state.view.startsWith('platform:')){
+    const platform = d.platforms.find(p => 'platform:'+p.id === state.view);
+    if (platform) {
+      list = platformCopies(platform.id);
+      pathInfo = '<b>' + esc(platform.label) + '</b>';
+    }
+  } else if (state.view === 'store'){
+    list = d.store;
+    pathInfo = `<b>技能库</b> ｜ ${esc(d.roots.store)} ｜ 按安装位置开关注入`;
+  } else if (state.view === 'managed'){
+    list = d.managed;
+    pathInfo = `<b>OpenBot 内置模板</b> ｜ ${esc(d.roots.managed)} ｜ 按 agent 开关注入`;
+  } else if (state.view.startsWith('global:')){
+    const g = d.globals.find(x => x.scope === state.view);
+    list = g ? g.skills : [];
+    pathInfo = g ? `<b>${esc(g.label)}</b> ｜ ${esc(g.path)} ｜ 开关影响使用此目录的 agent` : '';
+    titleNote = 'global';
+  } else if (state.view.startsWith('agent:')){
+    const a = d.agents.find(x => x.id === state.view.split(':')[1]);
+    list = a ? a.skills : [];
+    pathInfo = a ? `<b>${esc(a.name)}</b> ｜ ${esc(a.path)} ｜ 移除会进 .trash，可找回` : '';
+    titleNote = 'agent';
+  }
+
+  el('pathbar').innerHTML = pathInfo;
+  const tools = el('tools');
+  tools.style.display = groupedView ? 'flex' : 'none';
+  if (groupedView){
+    const originCount = list.length;
+    list.sort((a,b) => a.name.localeCompare(b.name, 'zh'));
+    if (state.dedupe) list = dedupeList(list);
+    el('dedupeHint').textContent = state.dedupe ? `${originCount} 条来源合并为 ${list.length} 张技能卡` : `${originCount} 条来源`;
+  }
+  list = renderFilters(list);
+  state.visibleSkills = list;
+  if (!list.length){
+    const filtering = state.q || state.categories.size || state.status !== 'all';
+    el('cards').innerHTML = `<div class="empty">${filtering ? '没有匹配的技能' : '这里还没有技能'}</div>`;
+    return;
+  }
+  el('cards').innerHTML = list.map((s, index) => card(s, titleNote, index, catalog)).join('');
+}
+
+function injectionStatus(injection){
+  const enabled = injection.enabled;
+  if (enabled === null) return '部分开启';
+  if (injection.mode === 'pending') return '默认开启 · 待同步';
+  if (injection.mode === 'name-only') return '仅名字可见';
+  if (injection.mode === 'user-invocable-only') return '仅手动调用';
+  return enabled ? '注入已开启' : '注入已关闭';
+}
+
+function injectionButton(injection, label, index){
+  const enabled = injection.enabled;
+  const status = injectionStatus(injection);
+  const role = enabled === null ? 'aria-pressed="mixed"' : `role="switch" aria-checked="${enabled}"`;
+  const target = index === undefined ? '' : `data-location-index="${index}"`;
+  const hints = {
+    file: '重命名技能说明文件，让该工具不再加载它',
+    workbuddy: '写入 WorkBuddy 的 skillOverrides',
+    qwen: '改千问技能记录，重启千问后生效',
+    managed: '切换此 agent 的内置技能副本，新会话加载最新状态',
+  };
+  const title = injection.mode === 'name-only' ? '只把技能名字给模型，正文按需加载'
+    : injection.mode === 'user-invocable-only' ? '隐藏自动注入，仅手动调用'
+    : injection.scope.startsWith('global:') ? '更改共享技能目录，影响使用此目录的 agent'
+    : hints[injection.mechanism] || '切换该来源的技能注入';
+  return `<button class="injection-toggle" data-action="injection" ${target}
+    ${role} aria-label="${esc(label)} 的技能注入" title="${title}">${status}</button>`;
+}
+
+function injectionKey(injection){
+  return injection.scope + '|' + (injection.root || '') + '|' + injection.relativePath.toLowerCase();
+}
+
+function skillLocations(skill, catalog, primary){
+  if (!(skill.locations?.length > 1)) return '';
+  const key = state.view + '|' + skill.scope + '|' + skillKey(skill);
+  const shown = new Set(primary ? [injectionKey(primary)] : []);
+  const locations = skill.locations.map((location, index) => {
+    let toggle = '';
+    if (location.injection) {
+      const target = injectionKey(location.injection);
+      if (!shown.has(target)) {
+        shown.add(target);
+        toggle = injectionButton(location.injection, `${skill.name} · ${location.label}`, index);
+      }
+    }
+    return `<div class="source-row"><div class="path" title="${esc(location.path)}">${esc(location.label)} · ${esc(location.path)}</div>${toggle}</div>`;
+  });
+  const active = skill.locations.filter(location => location.injection?.enabled === true).length;
+  const summary = catalog ? `管理注入 · ${active}/${locations.length} 开启`
+    : `${locations.length} 个来源${shown.size > 1 ? ` · ${shown.size} 处可开关` : ''}`;
+  return `<details class="locations${catalog ? ' catalog' : ''}" data-source-key="${esc(key)}" ${state.openSources.has(key) ? 'open' : ''}>
+    <summary>${summary}</summary>
+    ${locations.join('')}
+  </details>`;
+}
+
+function canInstall(skill){
+  if (skill.scope.startsWith('store:')) return Boolean(skill.hash);
+  return skill.scope.startsWith('folder:') || !skill.readOnly;
+}
+
+function card(s, mode, index, catalog){
+  const slugTag = (s.slug && s.slug.toLowerCase() !== String(s.name).toLowerCase())
+    ? `<span class="slug">${esc(s.slug)}</span>` : '';
+  const scope = [s.platform, s.scopeLabel].filter(Boolean).join(' · ');
+  const scopeTag = `<span class="tag scope">${esc(scope || s.scope)}</span>`;
+  const issues = (s.issues || []).map(i => `<span class="tag warn">${esc(i)}</span>`).join('');
+  const untracked = (mode === 'agent' && s.scope.startsWith('agent:') && s.tracked === false)
+    ? `<span class="tag">手动放入</span>` : '';
+  const ver = s.version ? `<span class="tag">v${s.version}</span>` : '';
+  const links = s.locations?.filter(location => location.injection) || [];
+  const single = !s.injection && links.length === 1 ? links[0] : null;
+  const canLink = s.scope === 'managed' || s.scope.startsWith('store:') || s.scope.startsWith('folder:');
+  const notInstalled = canLink && !links.length;
+  const installBtn = canInstall(s)
+    ? `<button data-action="install"${notInstalled ? ' class="primary"' : ''}>${notInstalled ? '安装并开启…' : '装到…'}</button>` : '';
+  const removeBtn = !s.readOnly && (s.scope.startsWith('agent:') || s.scope.startsWith('global:'))
+    ? '<button class="danger" data-action="remove">移除</button>' : '';
+  const injectionBtn = s.injection ? injectionButton(s.injection, `${s.name} · ${scope}`)
+    : single ? injectionButton(single.injection, `${s.name} · ${single.label}`, s.locations.indexOf(single)) : '';
+  const installTag = notInstalled ? '<span class="tag">未注入</span>'
+    : single ? `<span class="tag">${esc(single.label)}</span>` : '';
+  const disabled = skillStatus(s) === 'off';
+  const offTag = disabled ? '<span class="tag warn">注入已关闭</span>' : '';
+  const categories = (s.categories || []).map(label =>
+    `<button type="button" class="tag category-tag" data-action="category" title="编辑分类" aria-label="${esc(s.name)}的分类 ${esc(label)}">${esc(label)}</button>`
+  ).join('');
+  return `<div class="card${disabled ? ' off' : ''}" data-skill-index="${index}">
+    <h3>${esc(s.name)} ${slugTag}</h3>
+    <div class="desc" data-action="description">${esc(s.description || '（没有介绍）')}</div>
+    <div class="meta">${scopeTag}${categories}${issues}${untracked}${ver}${offTag}${installTag}
+      <span class="tag">${s.files} 文件</span>
+      <span class="tag">${s.sizeKB} KB</span>
+      ${s.mtime ? `<span class="tag">${esc(s.mtime)}</span>` : ''}
+    </div>
+    <div class="path" title="点击打开所在目录" data-action="reveal">${esc(s.definition || s.path)}</div>
+    <div class="btns">
+      ${injectionBtn}
+      <button data-action="reveal">打开目录</button>
+      ${installBtn}
+      ${removeBtn}
+    </div>
+    ${skillLocations(s, catalog, s.injection || single?.injection)}
+  </div>`;
+}
+
+el('cards').addEventListener('toggle', event => {
+  const key = event.target.dataset?.sourceKey;
+  if (!key) return;
+  if (event.target.open) state.openSources.add(key);
+  else state.openSources.delete(key);
+}, true);
+
+el('cards').addEventListener('click', event => {
+  const action = event.target.closest('[data-action]');
+  const card = action?.closest('[data-skill-index]');
+  const skill = card && state.visibleSkills[Number(card.dataset.skillIndex)];
+  if (!skill) return;
+  if (action.dataset.action === 'description') action.classList.toggle('open');
+  if (action.dataset.action === 'reveal') reveal(skill.path);
+  if (action.dataset.action === 'category') openCategory(skill);
+  if (action.dataset.action === 'injection') {
+    const index = action.dataset.locationIndex;
+    const injection = index === undefined ? skill.injection : skill.locations?.[Number(index)]?.injection;
+    if (injection) {
+      const {scope, relativePath, root, enabled} = injection;
+      changeInjection({scope, relativePath, root, enabled: enabled === false}, action);
+    }
+    return;
+  }
+  const source = JSON.stringify({scope:skill.scope, slug:skill.slug, name:skill.name, relativePath:skill.relativePath});
+  if (action.dataset.action === 'install' && canInstall(skill)) openInstall(source, action.textContent);
+  if (action.dataset.action === 'remove' && !skill.readOnly) removeSkill(source);
+});
+
+let editingCategory = null;
+
+function categoryChoices(){
+  return [...el('categoryChoices').querySelectorAll('input')];
+}
+
+function updateCategoryChoices(){
+  const choices = categoryChoices();
+  const count = choices.filter(choice => choice.checked).length;
+  for (const choice of choices) choice.disabled = !choice.checked && count === 2;
+  el('categorySave').disabled = count === 0;
+}
+
+function openCategory(skill){
+  if (!skill.categoryKey) return;
+  editingCategory = skill;
+  el('categorySkill').textContent = skill.name;
+  el('categoryChoices').innerHTML = state.data.categoryNames.map(name =>
+    `<label><input type="checkbox" value="${esc(name)}" ${skill.categories.includes(name) ? 'checked' : ''}> ${esc(name)}</label>`
+  ).join('');
+  el('categoryReset').disabled = !skill.categoryManual;
+  updateCategoryChoices();
+  el('ovCategory').classList.add('on');
+  el('categoryChoices').querySelector('input:checked')?.focus();
+}
+
+async function saveCategory(labels){
+  const skill = editingCategory;
+  if (!skill) return;
+  editingCategory = null;
+  el('categorySave').disabled = el('categoryReset').disabled = true;
+  for (const choice of categoryChoices()) choice.disabled = true;
+  try {
+    const result = await api('/api/category', {key:skill.categoryKey, categories:labels});
+    if (!result.ok) throw new Error(result.error || '保存分类失败');
+    scanRequest++;
+    const keys = new Set(result.keys);
+    const d = state.data;
+    const groups = [...d.agents, ...d.globals, ...d.platforms, ...d.folders,
+      ...d.folders.flatMap(folder => folder.copies)];
+    for (const item of [...d.store, ...d.managed, ...groups.flatMap(group => group.skills)]){
+      if (!keys.has(item.categoryKey)) continue;
+      item.categories = result.categories;
+      item.categoryManual = result.categoryManual;
+    }
+    closeModals();
+    render();
+    toast(labels === null ? '已恢复自动分类' : '分类已保存', 'ok');
+  } catch (err) {
+    editingCategory = skill;
+    el('categoryReset').disabled = !skill.categoryManual;
+    updateCategoryChoices();
+    toast(err.message || '保存分类失败', 'bad');
+  }
+}
+
+el('categoryChoices').addEventListener('change', updateCategoryChoices);
+el('categorySave').onclick = () => saveCategory(categoryChoices().filter(choice => choice.checked).map(choice => choice.value));
+el('categoryReset').onclick = () => saveCategory(null);
+
+let pendingBatch = null;
+let batchRunning = false;
+const qwenReminder = '千问桌面端的技能需重启千问后生效。';
+
+function renderBatchList(id, messages){
+  const list = el(id);
+  list.innerHTML = messages.map(message => `<li>${esc(message)}</li>`).join('');
+  list.hidden = !messages.length;
+}
+
+function openBatch(enabled){
+  if (state.changingInjection || !state.visibleSkills.length) return;
+  const targets = new Map();
+  const reminders = new Set();
+  let unavailable = 0;
+  for (const skill of state.visibleSkills){
+    const locations = injectionLocations(skill);
+    if (!locations.length) unavailable++;
+    for (const {injection, label} of locations){
+      const {scope, relativePath, root, fileKey, shared, plugin} = injection;
+      if (shared || scope.startsWith('global:')){
+        reminders.add('共享目录的开关会影响使用此目录的所有 agent 和工具。');
+      }
+      if (plugin){
+        reminders.add('插件升级覆盖缓存后，文件开关会恢复，届时可重新关闭。');
+      }
+      if (scope === 'platform:qwen') reminders.add(qwenReminder);
+      const key = fileKey ? 'file|' + fileKey : injectionKey(injection);
+      if (!targets.has(key)){
+        targets.set(key, {scope, relativePath, root, name:label ? `${skill.name} · ${label}` : skill.name});
+      }
+    }
+  }
+  const items = [...targets.values()];
+  const verb = enabled ? '开启' : '关闭';
+  pendingBatch = {enabled, verb, items, unavailable, qwen:reminders.has(qwenReminder)};
+  el('batchTitle').textContent = `批量${verb}注入`;
+  el('batchSummary').textContent = `将${verb} ${state.visibleSkills.length - unavailable} 项技能的 ${items.length} 个注入位置。`
+    + (unavailable ? `${unavailable} 项技能没有注入开关，将跳过。` : '');
+  renderBatchList('batchReminders', [...reminders]);
+  renderBatchList('batchErrors', []);
+  el('batchCancel').hidden = false;
+  el('batchCancel').textContent = '取消';
+  el('batchConfirm').hidden = false;
+  el('batchConfirm').textContent = items.length ? `确认${verb}` : '查看结果';
+  el('batchConfirm').className = enabled ? 'primary' : 'danger';
+  el('ovBatch').classList.add('on');
+  el('batchCancel').focus();
+}
+
+async function runBatch(){
+  if (!pendingBatch || state.changingInjection) return;
+  const {enabled, verb, items, unavailable, qwen} = pendingBatch;
+  pendingBatch = null;
+  state.changingInjection = batchRunning = true;
+  el('batchCancel').hidden = el('batchConfirm').hidden = true;
+  renderBatchList('batchReminders', []);
+  const limit = state.data.batchLimit || 500;
+  let changed = 0, skipped = 0;
+  const errors = [];
+  for (let start = 0; start < items.length; start += limit){
+    const chunk = items.slice(start, start + limit);
+    el('batchSummary').textContent = `正在${verb}注入，已处理 ${start} / ${items.length} 个位置…`;
+    try {
+      const response = await api('/api/injection-batch', {enabled, items:chunk});
+      if (!response.ok) throw new Error(response.error || '批量请求失败');
+      changed += response.changed;
+      skipped += response.skipped;
+      for (const result of response.results){
+        if (!result.ok) errors.push(`${result.name}：${result.error}`);
+      }
+    } catch (err) {
+      for (const item of chunk) errors.push(`${item.name}：${err.message || '未收到结果，请查看刷新后的状态'}`);
+    }
+  }
+  el('batchSummary').textContent = '正在刷新注入状态…';
+  await refresh();
+  state.changingInjection = batchRunning = false;
+  el('batchTitle').textContent = `批量${verb}结果`;
+  el('batchSummary').textContent = `成功 ${changed}，失败 ${errors.length}，跳过 ${skipped + unavailable}。`
+    + ` ${skipped} 个位置已处于目标状态，${unavailable} 项技能没有注入开关。`;
+  renderBatchList('batchReminders', qwen ? [qwenReminder] : []);
+  renderBatchList('batchErrors', errors);
+  el('batchCancel').hidden = false;
+  el('batchCancel').textContent = '关闭';
+  el('batchCancel').focus();
+}
+
+el('batchOn').onclick = () => openBatch(true);
+el('batchOff').onclick = () => openBatch(false);
+el('batchConfirm').onclick = runBatch;
+
+async function reveal(path){
+  const r = await api('/api/open', {path});
+  if (!r.ok) toast('打不开：' + path, 'bad');
+}
+
+async function changeInjection(payload, button){
+  if (state.changingInjection) return;
+  state.changingInjection = true;
+  button.disabled = true;
+  try {
+    const r = await api('/api/injection', payload);
+    if (r.ok) {
+      toast(r.changed ? `已${payload.enabled ? '开启' : '关闭'} ${r.changed} 项技能注入` : '技能已处于目标状态', 'ok');
+    } else {
+      toast(r.error || `已更改 ${r.changed} 项。${r.errors?.slice(0, 3).join(' · ') || '更改失败'}`, 'bad');
+    }
+    await refresh();
+  } catch {
+    toast('保存开关失败，请重新扫描后再试', 'bad');
+  } finally {
+    state.changingInjection = false;
+    button.disabled = false;
+  }
+}
+
+el('folderActions').addEventListener('change', event => {
+  if (event.target.id !== 'folderAgent') return;
+  state.folderAgent = event.target.value;
+  render();
+});
+
+el('folderActions').addEventListener('click', event => {
+  const button = event.target.closest('[data-folder-action]');
+  const folder = state.data?.folders?.find(item => 'folder:'+item.id === state.view);
+  if (!button || !folder) return;
+  const action = button.dataset.folderAction;
+  if (action === 'open') reveal(folder.path);
+  if (action === 'install') openFolderForm(folder.path, state.folderAgent);
+  if (action === 'enable' || action === 'disable') {
+    changeInjection({folderId:folder.id, agentId:state.folderAgent, enabled:action === 'enable'}, button);
+  }
+});
+
+function openInstall(json, action){
+  const src = JSON.parse(json);
+  const activate = action.startsWith('安装并开启');
+  el('instTitle').textContent = activate ? '安装并开启注入' : '装到哪些 agent';
+  el('instGo').textContent = activate ? '安装并开启' : '复制';
+  el('instSub').textContent = `来源：${src.name}（${src.scope}）`;
+  el('instAs').value = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/.test(src.slug) ? src.slug : '';
+  el('instTargets').innerHTML = state.data.agents.map(a =>
+    `<label><input type="checkbox" value="${esc(a.id)}"> ${esc(a.name)} <span style="color:#718096">(${a.skills.length})</span></label>`
+  ).join('') || '<div class="empty">没有 agent</div>';
+  el('ovInstall').classList.add('on');
+  el('instGo').dataset.json = json;
+}
+
+el('instGo').onclick = async () => {
+  const src = JSON.parse(el('instGo').dataset.json);
+  const targets = [...el('instTargets').querySelectorAll('input:checked')].map(i => i.value);
+  if (!targets.length) return toast('先勾一个 agent', 'bad');
+  el('instGo').disabled = true;
+  const r = await api('/api/install', {source:{scope:src.scope, slug:src.slug, relativePath:src.relativePath},
+    as:el('instAs').value.trim(), targets, overwrite:el('instOverwrite').checked});
+  el('instGo').disabled = false;
+  closeModals();
+  if (r.ok) toast(`已复制到 ${targets.length} 个 agent`, 'ok');
+  else {
+    const bad = (r.results || []).filter(x => !x.ok);
+    toast(bad.length ? `失败：${bad.map(b => b.error).join('；')}` : (r.error || '失败'), 'bad');
+  }
+  await refresh();
+};
+
+async function removeSkill(json){
+  const src = JSON.parse(json);
+  if (!confirm(`移除「${src.name}」？\n\n${src.scope} / ${src.slug}\n会移到 skills-manager\\.trash，可手动找回。`)) return;
+  const r = await api('/api/remove', {scope:src.scope, slug:src.slug});
+  if (r.ok) toast('已移到 .trash', 'ok'); else toast(r.error || '失败', 'bad');
+  await refresh();
+}
+
+function openFolderForm(path = '', agentId = ''){
+  if (!state.data) return;
+  el('fpPath').value = path;
+  el('fpAs').value = '';
+  el('fpOptions').open = false;
+  el('fpOverwrite').checked = false;
+  el('fpTargets').innerHTML = state.data.agents.map(a =>
+    `<label><input type="checkbox" value="${esc(a.id)}"${a.id === agentId ? ' checked' : ''}> ${esc(a.name)}</label>`
+  ).join('');
+  el('ovFromPath').classList.add('on');
+  el('fpPath').focus();
+}
+
+el('btnFromPath').onclick = () => openFolderForm();
+el('fpForm').onsubmit = async event => {
+  event.preventDefault();
+  if (el('fpGo').disabled) return;
+  const targets = [...el('fpTargets').querySelectorAll('input:checked')].map(i => i.value);
+  const path = el('fpPath').value.trim();
+  if (!path) return toast('请填写本机文件夹路径', 'bad');
+  el('fpGo').disabled = true;
+  try {
+    const r = await api('/api/folders', {
+      path, targets,
+      as: el('fpOptions').open ? el('fpAs').value.trim() : '',
+      overwrite: el('fpOptions').open && el('fpOverwrite').checked,
+    });
+    if (!r.ok) return toast(r.error || '添加文件夹失败', 'bad');
+    const failures = r.results.filter(x => !x.ok);
+    const installed = r.results.filter(x => x.ok && !x.skipped);
+    const skipped = r.results.filter(x => x.skipped).length;
+    state.view = 'folder:' + r.folderId;
+    state.folderAgent = '';
+    el('q').value = state.q = '';
+    closeModals();
+    let message = `文件夹有 ${r.count} 项技能`;
+    if (targets.length) message += `，新装 ${installed.length} 项`;
+    if (skipped) message += `，${skipped} 项已安装`;
+    if (failures.length) {
+      const detail = failures.slice(0, 3).map(x => `${x.slug}（${x.error}）`).join(' · ');
+      message += `，${failures.length} 项未装。${detail}`;
+    }
+    toast(message, failures.length ? 'bad' : 'ok');
+    await refresh();
+  } catch {
+    toast('添加文件夹失败，请确认管理台服务正在运行', 'bad');
+  } finally {
+    el('fpGo').disabled = false;
+  }
+};
+
+el('btnCreate').onclick = () => {
+  const sel = el('crTarget');
+  sel.innerHTML = `<option value="global:agents">全局 ~/.agents/skills（所有 agent）</option>` +
+    state.data.agents.map(a => `<option value="agent:${esc(a.id)}">${esc(a.name)}</option>`).join('');
+  el('ovCreate').classList.add('on');
+};
+
+el('crGo').onclick = async () => {
+  const payload = {
+    target: el('crTarget').value,
+    slug: el('crSlug').value.trim(),
+    name: el('crName').value.trim(),
+    description: el('crDesc').value.trim(),
+    body: el('crBody').value,
+  };
+  const r = await api('/api/create', payload);
+  if (r.ok){ closeModals(); toast('已创建：' + r.path, 'ok'); await refresh(); }
+  else toast(r.error || '失败', 'bad');
+};
+
+function closeModals(){
+  if (batchRunning) return;
+  pendingBatch = null;
+  document.querySelectorAll('.overlay').forEach(o => o.classList.remove('on'));
+}
+document.querySelectorAll('.overlay').forEach(o => o.addEventListener('click', e => { if (e.target === o) closeModals(); }));
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModals(); });
+
+el('nav').addEventListener('click', e => {
+  const item = e.target.closest('.navitem');
+  if (!item) return;
+  state.view = item.dataset.view;
+  state.folderAgent = '';
+  render();
+});
+
+el('q').addEventListener('input', e => { state.q = e.target.value; render(); });
+el('categoryFilters').addEventListener('click', event => {
+  const category = event.target.closest('[data-category]')?.dataset.category;
+  if (!category) return;
+  if (!state.categories.delete(category)) state.categories.add(category);
+  render();
+  [...el('categoryFilters').querySelectorAll('button')].find(button => button.dataset.category === category)?.focus();
+});
+el('injectionFilter').addEventListener('change', event => { state.status = event.target.value; render(); });
+el('clearFilters').onclick = () => {
+  state.q = el('q').value = '';
+  state.status = 'all';
+  state.categories.clear();
+  render();
+  el('q').focus();
+};
+el('dedupe').addEventListener('change', e => { state.dedupe = e.target.checked; render(); });
+el('btnRefresh').onclick = () => refresh();
+el('btnStop').onclick = async () => {
+  if (!confirm('停止管理台服务？关掉窗口也可以停。')) return;
+  await api('/api/shutdown', {});
+  document.body.innerHTML = '<div class="empty" style="padding:80px 20px">已停止。重新双击启动脚本即可。</div>';
+};
+
+let scanRequest = 0;
+async function refresh(){
+  const request = ++scanRequest;
+  try {
+    const data = await api('/api/inventory');
+    if (request !== scanRequest) return;
+    if (!Array.isArray(data.agents)) throw new Error('inventory');
+    state.data = data;
+  } catch (err) {
+    if (request !== scanRequest) return;
+    el('cards').innerHTML = '<div class="empty">读不到数据，服务可能已停止</div>';
+    return;
+  }
+  render();
+}
+
+refresh();
+</script>
+</body>
+</html>

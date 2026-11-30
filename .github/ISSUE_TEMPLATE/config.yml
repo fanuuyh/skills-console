@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞
+    url: https://github.com/fanuuyh/skills-console/security/advisories/new
+    about: 请走私密报告，不要公开。
+  - name: 使用问题
+    url: https://github.com/fanuuyh/skills-console/blob/main/README.md#常见问题
+    about: 先看 README 的常见问题。

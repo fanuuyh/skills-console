@@ -1,0 +1,11 @@
+version: 2
+updates:
+  # 运行时没有第三方依赖，这里只跟踪 Actions 的版本。
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies

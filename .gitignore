@@ -1,0 +1,22 @@
+# 本机记录和临时文件，不提交
+categories.json
+skill-folders.json
+skill-roots.json
+.trash/
+.tmp/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# 环境变量和编辑器
+.env
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

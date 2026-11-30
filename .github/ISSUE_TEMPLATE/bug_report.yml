@@ -1,0 +1,62 @@
+name: Bug 报告
+description: 报告可复现的问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        安全问题请不要在这里发，按 SECURITY.md 走私密报告。
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: Release 标签、提交号，或 server.py 里的 VERSION
+      placeholder: v1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 系统
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python 版本
+      description: 输出 python --version
+      placeholder: "3.11.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: tool
+    attributes:
+      label: 涉及的工具
+      multiple: true
+      options:
+        - OpenBot
+        - Codex
+        - DSH
+        - WorkBuddy
+        - 千问
+        - 通用界面/搜索
+        - 不确定
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 写清点了什么、期望什么、实际什么。附截图更好。
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 报错或日志
+      description: 界面提示、终端输出。贴之前删掉个人路径和密钥。
+      render: text

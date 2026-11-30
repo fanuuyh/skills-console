@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ruff
+        run: python -m pip install --disable-pip-version-check "ruff==0.14.6"
+      - name: Ruff check
+        run: ruff check server.py tests
+      - name: Byte-compile
+        run: python -m compileall -q server.py
+
+  test:
+    name: Test (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.8", "3.11", "3.13"]
+        exclude:
+          - os: windows-latest
+            python: "3.8"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+        env:
+          PYTHONIOENCODING: utf-8
+
+  smoke:
+    name: Start and serve
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Start server and check endpoints
+        env:
+          SKILLS_CONSOLE_PORT: "17999"
+          SKILLS_CONSOLE_NO_BROWSER: "1"
+        run: |
+          set -eu
+          python server.py &
+          pid=$!
+          for _ in $(seq 1 50); do
+            if curl -fsS "http://127.0.0.1:17999/api/health" > health.json; then break; fi
+            sleep 0.2
+          done
+          python - <<'PY'
+          import json, pathlib, sys
+          data = json.loads(pathlib.Path("health.json").read_text(encoding="utf-8"))
+          assert data["ok"] is True and data["version"], data
+          print("health:", data)
+          PY
+          curl -fsS "http://127.0.0.1:17999/" | grep -qi "<html"
+          curl -fsS "http://127.0.0.1:17999/api/inventory" > inventory.json
+          python -c "import json;d=json.load(open('inventory.json',encoding='utf-8'));print('inventory keys:',sorted(d))"
+          kill "$pid"
