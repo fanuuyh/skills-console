@@ -14,6 +14,7 @@ A local control panel for AI agent skills. It scans the skill folders of OpenBot
 ## 它能做什么
 
 - **一处看全**：把各工具、各 agent 的技能合并成卡片。同名技能合并，展开「来源」可看每个副本和它的开关。
+- **按工具浏览**：展开 OpenBot 查看助手与会话，展开 DSH、WorkBuddy、Codex、千问或 Antigravity 查看项目与会话。工具页管理全局和项目技能，项目页聚焦该项目的技能。助手和项目旁的数是它自己的技能来源数，悬停可看会话数；工具级共享技能不重复计入项目，页面会提示这部分数量并给出入口。
 - **搜索与分类**：关键词、拼音全拼、拼音首字母都能搜；自动标 1–2 个用途分类，也能手动改判并持久保存；分类、关键词、注入状态可叠加筛选。
 - **注入开关**：每个技能按「注入位置」单独开关，也能对当前筛选结果一键开或一键关。关闭只是让工具不再加载，技能文件仍在，随时恢复。
 - **导入文件夹**：选一个文件夹，递归识别里面的 `SKILL.md`，按组显示；勾选 agent 后可批量安装并开启。
@@ -56,18 +57,22 @@ SKILLS_CONSOLE_NO_BROWSER=1 python server.py --port 17999
 | 工具 | 默认扫描位置 |
 |---|---|
 | OpenBot | `~/OpenBot/Agents/*/.agents/skills`、`.claude/skills`、`~/.agents/skills`、`~/.claude/skills`、技能库 `%APPDATA%/OpenBot/local-skills`、内置模板、已安装插件 |
-| Codex | `~/.codex/skills`、`~/.codex/plugins` 缓存、`~/.claude/plugins` 已安装插件 |
 | DSH | `~/.dsh/skills`、`~/.agents/skills`、配置档与已登记项目 |
 | WorkBuddy | `~/.workbuddy/skills`、`~/.codebuddy/skills`、`~/WorkBuddy/Claw/skills`、插件、已登记项目 |
+| Codex | `~/.agents/skills`、`$CODEX_HOME/skills`、内置技能 `skills/.system`、已启用插件缓存、项目 `.agents/skills` |
 | 千问 | 桌面端各配置档的 `.cloud-skills.json` / `.local-skills.json`、千问办公、`~/.qwen` |
+| Antigravity | `~/.gemini/config/skills`、App / IDE / CLI 的本机技能目录、CLI 共享 `~/.gemini/skills`、项目 `.agents/skills` 和旧版 `.agent/skills` |
 
 总览只读本机已落盘的技能。找不到时先确认对应工具确实把技能装在这些目录，或在 `skill-roots.json` 里补充。
+
+会话从各工具的本地记录读取标题和更新时间。会话页可以返回所属助手或项目的技能页。云端会话需要先在相应客户端同步到本机。
 
 ## 开关是怎么生效的
 
 | 来源 | 关闭方式 | 生效时机 |
 |---|---|---|
-| 普通技能目录、DSH、共享目录 | `SKILL.md` 改名为 `.skills-manager-off-SKILL.md`；独立 `.md` 技能加 `.off` | 下次加载技能时 |
+| 普通技能目录、DSH、Codex、Antigravity、共享目录 | `SKILL.md` 改名为 `.skills-manager-off-SKILL.md`；独立 `.md` 技能加 `.off` | 下次加载技能时 |
+| Codex / Antigravity 链接技能 | 暂存链接，原始技能文件可从其来源管理 | 下次加载技能时 |
 | WorkBuddy | `~/.workbuddy/settings.json` 的 `skillOverrides` 写 `off` | 下次启动或重载 |
 | WorkBuddy 插件技能 | 插件缓存内的 `SKILL.md` 改名 | 插件重载；插件升级后可能恢复 |
 | 千问 | 配置档里 `enabled` 字段置 `false`，记录版本号递增 | **重启千问桌面端** |
@@ -98,7 +103,9 @@ SKILLS_CONSOLE_NO_BROWSER=1 python server.py --port 17999
   "dsh": ["/absolute/path/to/another/skills"],
   "openbot": [],
   "workbuddy": [],
-  "qwen": []
+  "codex": [],
+  "qwen": [],
+  "antigravity": []
 }
 ```
 
@@ -109,6 +116,7 @@ SKILLS_CONSOLE_NO_BROWSER=1 python server.py --port 17999
 - 只绑定 `127.0.0.1`，不监听局域网。
 - 所有 `/api/*` 请求校验 `Host` 和 `Origin` 必须是本机页面，写接口还要求 `Content-Type: application/json`，用来挡 DNS rebinding 和跨站提交。
 - 没有账号、没有云同步、**没有遥测**，运行时不发起任何外部网络请求。
+- 本机会话索引以只读方式读取。页面显示标题、更新时间和归档状态。
 - 开关和删除会改本机文件；删除只移动到本项目 `.trash/`。首次用于重要目录前建议先备份，或先在测试目录上试。
 - 仓库不含任何密钥、令牌或个人路径。示例截图使用虚构的技能数据。
 
@@ -138,6 +146,7 @@ SKILLS_CONSOLE_NO_BROWSER=1 python server.py --port 17999
 
 ```
 server.py                 扫描、注入开关、HTTP 接口（标准库）
+project_sessions.py       读取各工具的本地项目和会话索引
 index.html                单页界面，无构建步骤
 pinyin-data.json          离线拼音表（8,836 个常用简繁汉字）
 start.bat / start.sh      一键启动
@@ -151,7 +160,7 @@ docs/                     截图与设计说明
 
 ```sh
 python -m unittest discover -s tests -v    # 测试，会重定向 HOME 到临时目录
-python -m ruff check server.py tests       # 代码检查（可选装 ruff）
+python -m ruff check server.py project_sessions.py tests  # 代码检查（可选装 ruff）
 ```
 
 接口只有几个：`GET /api/health`、`GET /api/inventory`，写操作走 `POST /api/injection`、`/api/injection-batch`、`/api/install`、`/api/category`、`/api/folders`、`/api/create`、`/api/remove`。详见 [CONTRIBUTING.md](CONTRIBUTING.md)。

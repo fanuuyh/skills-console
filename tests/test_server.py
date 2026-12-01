@@ -9,11 +9,13 @@ import http.client
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SANDBOX = Path(tempfile.mkdtemp(prefix="skills-console-test-")).resolve()
 for name, value in {
@@ -183,6 +185,57 @@ class PlatformInjectionTests(SandboxCase):
             server.set_platform_injection("dsh", str(self.case_dir), "alpha/SKILL.md", False,
                                           known_roots={"dsh": []})
 
+    def test_codex_and_antigravity_project_switches_survive_a_scan(self):
+        for platform in ("codex", "antigravity"):
+            with self.subTest(platform=platform):
+                root = self.case_dir / platform / ".agents" / "skills"
+                document = write_skill(root, "alpha", "Alpha", "项目技能")
+                other = root / "alpha" / "notes.md"
+                other.write_text("related documentation", encoding="utf-8")
+                roots = {key: [] for key in server.PLATFORMS}
+                roots[platform] = [server.SkillRoot(root, "项目技能", project_id="demo")]
+
+                def scanned():
+                    return next(p["skills"][0] for p in server.scan_platforms(roots, [], {}) if p["id"] == platform)
+
+                skill = scanned()
+                self.assertEqual(skill["projectIds"], ["demo"])
+                self.assertTrue(skill["injection"]["enabled"])
+                self.assertTrue(server.apply_injection_item(skill["injection"], False, known_roots=roots))
+                self.assertFalse(document.exists())
+                self.assertFalse(scanned()["injection"]["enabled"])
+                self.assertTrue(server.apply_injection_item(scanned()["injection"], True, known_roots=roots))
+                self.assertTrue(document.exists())
+                self.assertTrue(scanned()["injection"]["enabled"])
+                with self.assertRaises(ValueError):
+                    server.set_platform_injection(platform, str(root), "alpha/notes.md", False, known_roots=roots)
+                self.assertTrue(other.exists())
+
+    def test_antigravity_shared_link_switch_preserves_target(self):
+        source = write_skill(self.case_dir / "shared", "alpha", "Alpha", "共享技能")
+        root = self.case_dir / "skills"
+        root.mkdir()
+        link = root / "linked-alpha"
+        try:
+            link.symlink_to(Path("..") / source.parent.relative_to(self.case_dir), target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"无法创建目录链接：{exc}")
+        roots = {key: [] for key in server.PLATFORMS}
+        roots["antigravity"] = [server.SkillRoot(root, "共享链接", max_depth=1)]
+
+        def injection():
+            platform = server.scan_platforms(roots, [], {})[-1]
+            return platform["skills"][0]["injection"]
+
+        self.assertEqual(injection()["mechanism"], "link")
+        self.assertTrue(server.apply_injection_item(injection(), False, known_roots=roots))
+        self.assertFalse(link.is_symlink())
+        self.assertFalse(injection()["enabled"])
+        self.assertTrue(source.is_file())
+        self.assertTrue(server.apply_injection_item(injection(), True, known_roots=roots))
+        self.assertTrue((link / "SKILL.md").is_file())
+        self.assertTrue(injection()["enabled"])
+
     def test_workbuddy_override(self):
         self.assertTrue(server.set_workbuddy_override("demo-skill", False))
         settings = server.workbuddy_config_dir() / "settings.json"
@@ -217,6 +270,81 @@ class PlatformInjectionTests(SandboxCase):
         root.mkdir(parents=True)
         (root / ".cloud-skills.json").write_text("{}", encoding="utf-8")
         self.assertEqual(server.set_qwen_enabled(root, "nope", False), (False, False))
+
+
+class ProjectSessionTests(SandboxCase):
+    def test_inventory_groups_local_sessions_under_their_tool(self):
+        project = self.case_dir / "demo project"
+        write_skill(project / ".agents" / "skills", "alpha", "Alpha", "项目技能")
+        cwd = str(project)
+        home = self.case_dir / "home"
+        db = home / "openbot.db"
+        home.mkdir()
+        with sqlite3.connect(db) as connection:
+            connection.execute("CREATE TABLE projection_agents(agent_json)")
+            connection.execute("CREATE TABLE projection_threads(agent_id, thread_id, title, updated_at)")
+            connection.execute("INSERT INTO projection_agents VALUES (?)", (json.dumps({
+                "id": "agent-test", "name": "测试助手",
+            }),))
+            connection.execute("INSERT INTO projection_threads VALUES (?, ?, ?, ?)",
+                               ("agent-test", "thread-a", "OpenBot 会话", "2026-01-01T09:00:00Z"))
+        connection.close()
+        agents = home / "OpenBot" / "Agents"
+        (agents / "agent-test").mkdir(parents=True)
+        homes = {name: home / name for name in server.PLATFORMS if name != "openbot"}
+
+        def store(path, data):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data), encoding="utf-8")
+
+        dsh = homes["dsh"]
+        store(dsh / "storages" / "workspace.json", {"tables": {"workspaces": {"a": {
+            "path": cwd, "title": "DSH 项目", "sessionIds": ["session-a"],
+        }}}})
+        (dsh / "sessions" / "demo" / "session-a").mkdir(parents=True)
+        store(dsh / "storages" / "session_projcache" / "sessions" / "session-a.json", {
+            "record": {"rows": {"title": {"val": "DSH 会话"}}},
+        })
+        buddy = homes["workbuddy"] / "projects" / "demo" / "thread.jsonl"
+        buddy.parent.mkdir(parents=True)
+        buddy.write_text(json.dumps({"type": "ai-title", "cwd": cwd, "aiTitle": "WorkBuddy 会话"}), encoding="utf-8")
+        codex = homes["codex"]
+        store(codex / ".codex-global-state.json", {
+            "local-projects": {"a": {"name": "Codex 项目", "rootPaths": [cwd]}},
+            "thread-project-assignments": {"codex-a": {"projectId": "a"}},
+        })
+        store(codex / "session_index.jsonl", {"id": "codex-a", "thread_name": "Codex 会话"})
+        qwen = homes["qwen"] / "profile"
+        store(qwen / "projects.json", {"projects": [{"id": "a", "name": "千问项目", "projectPath": cwd}]})
+        store(qwen / "projects" / "a" / "sessions" / "sessions.json", {
+            "threads": [{"id": "qwen-a", "title": "千问会话", "preview": "do not expose transcript"}],
+        })
+        gemini = homes["antigravity"]
+        store(gemini / "config" / "projects" / "a.json", {
+            "id": "a", "name": "Antigravity 项目", "projectResources": {"resources": [{"folderUri": project.as_uri()}]},
+        })
+        summaries = gemini / "antigravity" / "conversation_summaries.db"
+        summaries.parent.mkdir()
+        with sqlite3.connect(summaries) as connection:
+            connection.execute("CREATE TABLE conversation_summaries("
+                               "conversation_id, title, last_modified_time, workspace_uris, project_id)")
+            connection.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)",
+                               ("agy-a", "Antigravity 会话", "2026-01-01T09:00:00Z", None, "a"))
+        connection.close()
+        with patch.object(server, "DB_PATH", db), patch.object(server, "AGENTS_DIR", agents), \
+                patch.object(server, "tool_homes", return_value=homes):
+            data = server.inventory()
+
+        self.assertEqual(data["agents"][0]["sessions"][0]["title"], "OpenBot 会话")
+        for platform, label in zip(data["platforms"][1:], ("DSH ", "WorkBuddy ", "Codex ", "千问", "Antigravity ")):
+            with self.subTest(platform=platform["id"]):
+                group, = platform["projects"]
+                session, = group["sessions"]
+                self.assertEqual(group["paths"], [cwd])
+                self.assertEqual(session["title"], label + "会话")
+                self.assertNotIn("preview", session)
+                self.assertTrue(any(group["id"] in skill["projectIds"] for skill in platform["skills"]))
+        self.assertNotIn("codex", data["platforms"][0]["paths"])
 
 
 class CategoryTests(SandboxCase):

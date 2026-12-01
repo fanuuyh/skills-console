@@ -37,7 +37,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-VERSION = "1.0.0"
+from project_sessions import (
+    ANTIGRAVITY_CLIENTS,
+    antigravity_projects,
+    codex_projects,
+    dsh_profiles,
+    dsh_projects,
+    openbot_sessions,
+    qwen_projects,
+    read_json_object,
+    workbuddy_projects,
+)
+
+VERSION = "1.1.0"
 HERE = Path(__file__).resolve().parent
 HOME = Path(os.path.expanduser("~"))
 
@@ -70,7 +82,9 @@ PLATFORMS = {
     "openbot": ("OpenBot", ""),
     "dsh": ("DSH", "DeepSeek Harness"),
     "workbuddy": ("WorkBuddy", "workbudy CodeBuddy"),
+    "codex": ("Codex", "OpenAI"),
     "qwen": ("千问", "Qianwen Qwen QwenWork 通义"),
+    "antigravity": ("Antigravity", "Google Gemini"),
 }
 
 CATEGORY_TERMS = {
@@ -255,12 +269,12 @@ def skill_from_file(md: Path, root: Path, scope: str, label: str, read_only: boo
 
 
 def skill_definitions(root: Path, flat_files: bool = False, excluded_folders=(), *,
-                      include_disabled=False, confined=False):
-    pending = [root]
+                      include_disabled=False, confined=False, max_depth=None):
+    pending = [(root, 0)]
     seen = set()
     boundary = root if confined else None
     while pending:
-        directory = pending.pop()
+        directory, depth = pending.pop()
         try:
             resolved = directory.resolve(strict=True)
             if resolved in seen or (boundary and resolved != boundary and boundary not in resolved.parents):
@@ -279,7 +293,8 @@ def skill_definitions(root: Path, flat_files: bool = False, excluded_folders=(),
                 continue
             try:
                 if entry.is_dir():
-                    subdirectories.append(Path(entry.path))
+                    if max_depth is None or depth < max_depth:
+                        subdirectories.append((Path(entry.path), depth + 1))
                 elif entry.is_file() and (
                     is_disabled or entry.name.casefold() == "skill.md"
                     or (flat_files and directory == root and entry.name.lower().endswith(".md"))
@@ -310,15 +325,8 @@ class SkillRoot:
     flat_files: bool = False
     excluded_folders: frozenset[str] = frozenset()
     search_aliases: dict[str, str] = field(default_factory=dict)
-
-
-def read_json_object(path: Path):
-    try:
-        with path.open(encoding="utf-8-sig") as stream:
-            value = json.load(stream)
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    project_id: str = ""
+    max_depth: int | None = None
 
 
 def category_pattern(terms):
@@ -518,40 +526,6 @@ def dsh_custom_roots(file: Path):
             indentation = depth
 
 
-def project_paths(file: Path, list_key: str):
-    records = read_json_object(file).get(list_key)
-    if not isinstance(records, list):
-        return
-    for record in records:
-        if isinstance(record, dict):
-            path = known_dir(record.get("rootPath") or record.get("projectPath") or record.get("path"))
-            if path:
-                yield path
-
-
-def workbuddy_projects(workbuddy: Path):
-    for project in (workbuddy / "projects").glob("*"):
-        try:
-            latest = max(project.glob("*.jsonl"), key=lambda path: path.stat().st_mtime, default=None)
-            if not latest:
-                continue
-            with latest.open(encoding="utf-8-sig") as stream:
-                for _ in range(12):
-                    line = stream.readline(65536)
-                    if not line:
-                        break
-                    try:
-                        row = json.loads(line)
-                    except ValueError:
-                        continue
-                    cwd = known_dir(row.get("cwd")) if isinstance(row, dict) else None
-                    if cwd:
-                        yield cwd
-                        break
-        except OSError:
-            continue
-
-
 def skill_records(file: Path):
     records = read_json_object(file).get("skills")
     if isinstance(records, dict):
@@ -576,19 +550,47 @@ def workbuddy_config_dir():
     return Path(os.environ.get("WORKBUDDY_CONFIG_DIR") or HOME / ".workbuddy")
 
 
-def catalog_roots():
-    dsh = Path(os.environ.get("DSH_HOME") or HOME / ".dsh")
+def tool_homes():
+    return {
+        "dsh": Path(os.environ.get("DSH_HOME") or HOME / ".dsh"),
+        "workbuddy": workbuddy_config_dir(),
+        "codex": Path(os.environ.get("CODEX_HOME") or HOME / ".codex"),
+        "qwen": LOCALAPPDATA / "Qianwen" / "User Data" / "qwen-agent",
+        "antigravity": HOME / ".gemini",
+    }
+
+
+def tool_projects(homes):
+    return {
+        "dsh": dsh_projects(homes["dsh"]),
+        "workbuddy": workbuddy_projects(homes["workbuddy"]),
+        "codex": codex_projects(homes["codex"]),
+        "qwen": qwen_projects(homes["qwen"], HOME / "Qianwen" / "AgentWorkspaces"),
+        "antigravity": antigravity_projects(homes["antigravity"]),
+    }
+
+
+def repository_paths(start):
+    paths = []
+    for current in (start, *start.parents):
+        paths.append(current)
+        if (current / ".git").exists():
+            return paths
+    return [start]
+
+
+def catalog_roots(homes=None, projects=None):
+    if homes is None:
+        homes = tool_homes()
+    if projects is None:
+        projects = tool_projects(homes)
+    dsh, workbuddy, codex, qianwen, gemini = (homes[name] for name in (
+        "dsh", "workbuddy", "codex", "qwen", "antigravity",
+    ))
     dsh_agents = Path(os.environ.get("DSH_AGENTS_HOME") or HOME / ".agents")
-    workbuddy = workbuddy_config_dir()
-    codex = Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
-    qianwen = LOCALAPPDATA / "Qianwen" / "User Data" / "qwen-agent"
     qwen_code = HOME / ".qwen"
     roots = {
-        "openbot": [
-            SkillRoot(codex / "skills", "Codex 用户技能"),
-            *codex_plugin_roots(codex),
-            *installed_plugins(HOME / ".claude" / "plugins" / "installed_plugins.json"),
-        ],
+        "openbot": list(installed_plugins(HOME / ".claude" / "plugins" / "installed_plugins.json")),
         "dsh": [
             SkillRoot(dsh / "skills", "用户技能", flat_files=True),
             SkillRoot(dsh_agents / "skills", "共享技能", flat_files=True),
@@ -599,6 +601,12 @@ def catalog_roots():
             SkillRoot(HOME / "WorkBuddy" / "Claw" / "skills", "Claw 技能"),
             *installed_plugins(workbuddy / "plugins" / "installed_plugins.json"),
         ],
+        "codex": [
+            SkillRoot(GLOBAL_AGENTS, "共享技能"),
+            SkillRoot(codex / "skills", "Codex 用户技能"),
+            SkillRoot(codex / "skills" / ".system", "Codex 内置技能"),
+            *codex_plugin_roots(codex),
+        ],
         "qwen": [
             qianwen_root(qianwen / "skills"),
             SkillRoot(HOME / ".qwen-agent" / "skills", "千问用户技能"),
@@ -606,33 +614,46 @@ def catalog_roots():
             SkillRoot(qwen_code / "skills", "Qwen Code 用户技能"),
             *(SkillRoot(path, "Qwen Code 扩展") for path in (qwen_code / "extensions").glob("*/skills")),
         ],
+        "antigravity": [
+            SkillRoot(gemini / "config" / "skills", "Antigravity 用户技能", max_depth=1),
+            SkillRoot(gemini / "skills", "Antigravity CLI 共享技能", max_depth=1),
+            SkillRoot(gemini / "antigravity" / "global_skills", "Antigravity 旧版全局技能", max_depth=1),
+            *(SkillRoot(gemini / client / "skills", f"{client} 用户技能", max_depth=1)
+              for client in ANTIGRAVITY_CLIENTS),
+            *(SkillRoot(gemini / client / "builtin" / "skills", f"{client} 内置技能", max_depth=1)
+              for client in ANTIGRAVITY_CLIENTS),
+        ],
     }
-    for profile in [dsh, *(dsh / "profiles").glob("*")]:
+    for profile in dsh_profiles(dsh):
         roots["dsh"].append(SkillRoot(profile / "skills", "配置档技能", flat_files=True))
         for name in ("cordis.yml", "cordis.patch.yml"):
             roots["dsh"].extend(dsh_custom_roots(profile / name))
-    for project in [*project_paths(dsh / "projects.json", "projects"), *(dsh / "projects").glob("*")]:
-        for folder in (".dsh", ".agents"):
-            roots["dsh"].append(SkillRoot(project / folder / "skills", "项目技能", flat_files=True))
 
     for path in workbuddy.glob("*/skills"):
         roots["workbuddy"].append(SkillRoot(path, "账户技能"))
-    for project in workbuddy_projects(workbuddy):
-        for folder in (".codebuddy", ".workbuddy", ".agents"):
-            roots["workbuddy"].append(SkillRoot(project / folder / "skills", "项目技能"))
 
-    qwen_profiles = list(qianwen.glob("*/skills"))
-    qwen_workspaces = (HOME / "Qianwen" / "AgentWorkspaces" / "users").glob("*/workspace.json")
-    for index in qwen_workspaces:
-        for project in project_paths(index, "items"):
-            for folder in (".qwen", ".agents"):
-                roots["qwen"].append(SkillRoot(project / folder / "skills", "工作区技能"))
-    for path in qwen_profiles:
+    for path in qianwen.glob("*/skills"):
         roots["qwen"].append(qianwen_root(path))
         roots["qwen"].extend(installed_plugins(path.parent / "plugins" / "installed_plugins.json"))
-        for project in project_paths(path.parent / "projects.json", "projects"):
-            for folder in (".qwen", ".agents"):
-                roots["qwen"].append(SkillRoot(project / folder / "skills", "项目技能"))
+
+    project_folders = {
+        "dsh": (".dsh", ".agents"),
+        "workbuddy": (".codebuddy", ".workbuddy", ".agents"),
+        "codex": (".agents",),
+        "qwen": (".qwen", ".agents"),
+        "antigravity": (".agents", ".agent"),
+    }
+    for platform, groups in projects.items():
+        for project in groups:
+            for path in project["paths"]:
+                workspace = Path(path)
+                candidates = repository_paths(workspace) if platform in ("codex", "antigravity") else [workspace]
+                for directory in candidates:
+                    for folder in project_folders[platform]:
+                        roots[platform].append(SkillRoot(
+                            directory / folder / "skills", "项目技能", flat_files=platform == "dsh",
+                            project_id=project["id"], max_depth=1 if platform == "antigravity" else None,
+                        ))
 
     additional = read_json_object(HERE / "skill-roots.json")
     for platform, paths in roots.items():
@@ -661,42 +682,82 @@ def qwen_enabled_map(root: Path):
 
 
 def is_plugin_root(root):
-    return root.label in ("已安装插件", "Codex 已安装插件") or any(
+    return root.label in ("已安装插件", "Codex 已安装插件", "Codex 内置技能") or any(
         part.casefold() in ("plugins", "connectors") for part in root.path.parts)
 
 
-def scan_platforms(known_roots, openbot_copies):
+def parked_links(root):
+    return root.with_name(f"{OFF_PREFIX}links-{root.name}")
+
+
+def platform_definitions(root, allow_links):
+    for file in skill_definitions(root.path, root.flat_files, root.excluded_folders,
+                                  include_disabled=True, max_depth=root.max_depth):
+        relative = file.relative_to(root.path)
+        alias = allow_links and len(relative.parts) == 2 and relative.name.casefold() == "skill.md"
+        yield file, root.path, file.parent.name if alias and file.parent.is_symlink() else "", False
+    if not allow_links:
+        return
+    parked = parked_links(root.path)
+    if not parked.is_dir() or parked.is_symlink():
+        return
+    for link in parked.iterdir():
+        if not link.is_symlink():
+            continue
+        try:
+            target = root.path / link.readlink()
+            file = target / "SKILL.md"
+            if not file.is_file():
+                file = target / (OFF_PREFIX + "SKILL.md")
+            if file.is_file():
+                yield file, target.parent, link.name, True
+        except OSError:
+            continue
+
+
+def scan_platforms(known_roots, openbot_copies, projects):
     overrides = workbuddy_overrides()
     shared = (GLOBAL_AGENTS.resolve(), GLOBAL_CLAUDE.resolve())
     platforms = []
     for platform, (label, aliases) in PLATFORMS.items():
         skills, paths = [], []
-        seen_roots, seen_files = set(), set()
+        sources, seen_files = {}, {}
         for root in known_roots[platform]:
             try:
                 normalized = root.path.resolve(strict=True)
-                if normalized in seen_roots or not normalized.is_dir():
+                if not normalized.is_dir():
                     continue
-                seen_roots.add(normalized)
             except (OSError, RuntimeError):
                 continue
+            _, project_ids = sources.setdefault(normalized, (root, set()))
+            if root.project_id:
+                project_ids.add(root.project_id)
+        for root, project_ids in sources.values():
             paths.append(str(root.path))
             qwen_states = qwen_enabled_map(root.path) if platform == "qwen" else {}
             plugin = is_plugin_root(root)
-            for file in skill_definitions(root.path, root.flat_files, root.excluded_folders,
-                                          include_disabled=True):
+            for file, source_path, alias, parked in platform_definitions(root, platform in ("codex", "antigravity")):
                 try:
                     normalized_file = file.resolve(strict=True)
                 except (OSError, RuntimeError):
                     continue
-                if normalized_file not in seen_files:
-                    seen_files.add(normalized_file)
-                    item = skill_from_file(file, root.path, f"platform:{platform}", root.label, True)
-                    folder = file.relative_to(root.path).parts[0].casefold()
+                key = root.path.resolve() / alias if alias else normalized_file
+                if key in seen_files:
+                    item = seen_files[key]
+                    item["projectIds"] = sorted(set(item["projectIds"]) | project_ids)
+                else:
+                    item = skill_from_file(file, source_path, f"platform:{platform}", root.label, True)
+                    item["projectIds"] = sorted(project_ids)
+                    seen_files[key] = item
+                    folder = (alias or file.relative_to(root.path).parts[0]).casefold()
                     if folder in root.search_aliases:
                         item["searchAliases"] = root.search_aliases[folder]
                     mechanism, mode = "file", ""
-                    if platform == "qwen" and folder in qwen_states:
+                    if alias:
+                        mechanism = "link"
+                        item["relativePath"] = f"{alias}/SKILL.md"
+                        item["disabled"] = parked
+                    elif platform == "qwen" and folder in qwen_states:
                         item["disabled"] = item["disabled"] or not qwen_states[folder]
                         mechanism = "qwen"
                     elif platform == "workbuddy" and not plugin:
@@ -719,13 +780,25 @@ def scan_platforms(known_roots, openbot_copies):
                     if mechanism == "file":
                         item["injection"].update(
                             fileKey=active_definition(normalized_file),
-                            shared=any(location in normalized_file.parents for location in shared),
+                            shared=(len(item["projectIds"]) > 1 or AGENTS_DIR in normalized_file.parents
+                                    or any(location in normalized_file.parents for location in shared)),
                         )
                     skills.append(item)
         platforms.append({
             "id": platform, "label": label, "aliases": aliases, "paths": paths, "skills": skills,
+            "projects": projects.get(platform, []),
             "count": len(skills) + (len(openbot_copies) if platform == "openbot" else 0),
         })
+    uses = {}
+    for platform in platforms:
+        for skill in platform["skills"]:
+            injection = skill["injection"]
+            if key := injection.get("fileKey"):
+                uses.setdefault(key, []).append(injection)
+    for group in uses.values():
+        if len({injection["scope"] for injection in group}) > 1:
+            for injection in group:
+                injection["shared"] = True
     return platforms
 
 
@@ -1025,6 +1098,9 @@ def link_catalog(store, managed, agents, globals_):
 def inventory():
     managed = scan_skills_dir(MANAGED_DIR, "managed", "OpenBot 内置模板")
     agents = scan_agents(managed)
+    sessions = openbot_sessions(DB_PATH)
+    for agent in agents:
+        agent["sessions"] = sessions.get(agent["id"], [])
     globals_ = [
         {
             "scope": "global:agents",
@@ -1046,7 +1122,9 @@ def inventory():
         add_injection_state(group["skills"], group["scope"], {})
     link_catalog(store, managed, agents, globals_)
     openbot_copies = installed + store + managed
-    platforms = scan_platforms(catalog_roots(), openbot_copies)
+    homes = tool_homes()
+    projects = tool_projects(homes)
+    platforms = scan_platforms(catalog_roots(homes, projects), openbot_copies, projects)
     platform_skills = [s for platform in platforms for s in platform["skills"]]
     folders, folder_error = [], ""
     try:
@@ -1446,6 +1524,37 @@ def set_file_injection(active: Path, enabled):
     return True
 
 
+def set_link_injection(base, folder, enabled):
+    active = base / folder
+    parking = parked_links(base)
+    inactive = parking / folder
+    check_real_path(parking)
+    source, target = (inactive, active) if enabled else (active, inactive)
+    if source.is_symlink():
+        if target.exists() or target.is_symlink():
+            raise ValueError("技能目录已有同名文件，无法切换链接")
+        if enabled:
+            original = base / source.readlink()
+            if not (original / "SKILL.md").is_file():
+                raise ValueError("链接的技能说明尚未开启，请先在原来源恢复")
+        else:
+            if not (source / "SKILL.md").is_file():
+                raise ValueError("这个链接的技能说明不可用")
+            parking.mkdir(exist_ok=True)
+        rename_paths([(source, target)])
+        if enabled:
+            try:
+                parking.rmdir()
+            except OSError:
+                pass
+        return True
+    if target.is_symlink():
+        if enabled and not (target / "SKILL.md").is_file():
+            raise ValueError("链接的技能说明尚未开启，请先在原来源恢复")
+        return False
+    raise ValueError("找不到这个技能链接，重新扫描后再试")
+
+
 def set_workbuddy_override(name, enabled, *, preserve_active=False):
     path = workbuddy_config_dir() / "settings.json"
     raw = path.read_bytes() if path.is_file() else None
@@ -1542,11 +1651,17 @@ def set_qwen_enabled(root: Path, folder: str, enabled, *, preserve_active=False)
 def set_platform_injection(platform, root, relative, enabled, *, known_roots=None, preserve_active=False):
     base, meta = platform_root_path(platform, root, known_roots)
     path = Path(relative)
-    if path.anchor or ".." in path.parts:
+    if path.anchor or ".." in path.parts or not path.parts:
         raise ValueError("技能路径无效")
-    if path.name.casefold() != "skill.md" and path.suffix.casefold() != ".md":
+    bundle = path.name.casefold() == "skill.md"
+    if not bundle and not (meta.flat_files and len(path.parts) == 1 and path.suffix.casefold() == ".md"):
         raise ValueError("技能路径无效")
+    if meta.max_depth is not None and len(path.parts) > meta.max_depth + 1:
+        raise ValueError("技能路径不在扫描范围内")
     active = base / path
+    if platform in ("codex", "antigravity") and bundle and len(path.parts) == 2:
+        if active.parent.is_symlink() or (parked_links(base) / path.parts[0]).is_symlink():
+            return set_link_injection(base, path.parts[0], enabled)
     if not active.is_file() and active.with_name(OFF_PREFIX + active.name).is_file():
         return set_file_injection(active, enabled)
     if platform == "qwen":
