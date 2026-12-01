@@ -2053,6 +2053,67 @@ def set_injection(scope, relative, enabled, root=None, *, known_roots=None, pres
     return bool(moves)
 
 
+def clear_scope_overrides_for(sources):
+    """删掉这些注入位置在所有页保存过的开关记录。"""
+    if not sources or not INJECTION_SCOPES_DB.exists():
+        return 0
+    try:
+        with closing(sqlite3.connect(INJECTION_SCOPES_DB, timeout=5)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS scope_injection (
+                view TEXT NOT NULL, source TEXT NOT NULL,
+                enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+                PRIMARY KEY (view, source)
+            )""")
+            cursor = db.executemany("DELETE FROM scope_injection WHERE source = ?",
+                                    ((source,) for source in sorted(sources)))
+            return max(cursor.rowcount, 0)
+    except sqlite3.Error as exc:
+        raise ValueError("无法更新单独的注入设置，请检查 injection-scopes.sqlite3。") from exc
+
+
+def enable_install_slots(target, slugs):
+    """把刚安装的副本改为开启，并清掉此前按页保存的关闭记录。"""
+    slugs = sorted({slug for slug in slugs if SLUG_RE.fullmatch(slug)})
+    if not slugs:
+        return {"changed": 0, "cleared": 0, "errors": []}
+    scope = f"agent:{target.id}" if target.workspace else f"platform:{target.platform}"
+    roots = skill_dirs(Path(target.workspace)) if target.workspace else list(target.roots)
+    changed, errors = 0, []
+    for slug in slugs:
+        try:
+            if set_injection(scope, f"{slug}/SKILL.md", True, root=str(target.roots[0])):
+                changed += 1
+        except (OSError, ValueError) as exc:
+            errors.append(f"{slug}：{exc}")
+    sources = {injection_source_id({"scope": scope, "root": str(root),
+                                    "relativePath": f"{slug}/SKILL.md"})
+               for root in roots for slug in slugs}
+    cleared = 0
+    try:
+        cleared = clear_scope_overrides_for(sources)
+    except ValueError as exc:
+        errors.append(str(exc))
+    return {"changed": changed, "cleared": cleared, "errors": errors}
+
+
+def enable_results(results, targets, enabled):
+    """按安装位置汇总开启结果，挂在对应结果项上。"""
+    if enabled is not True:
+        return
+    by_target = {}
+    for item in results:
+        if item.get("ok") and item.get("slug"):
+            by_target.setdefault(item["targetId"], set()).add(item["slug"])
+    for target in targets:
+        slugs = by_target.get(target.id)
+        if not slugs:
+            continue
+        summary = enable_install_slots(target, slugs)
+        for item in results:
+            if item.get("targetId") == target.id and item.get("ok"):
+                item["enable"] = summary
+
+
 def folder_injection_items(folder_id, target_id):
     folders = registered_folders()
     record = folders.get(str(folder_id), {})
@@ -2140,6 +2201,19 @@ def folder_skill_slug(relative, directory, taken):
             slug = f"{prefix}-{suffix}-{index}"
             index += 1
     return slug
+
+
+def installed_copy_matches(source_md, folder):
+    """已存在的同名目录是否就是这份技能（含已关闭的副本）。"""
+    document = Path(folder) / "SKILL.md"
+    parked = Path(folder) / (OFF_PREFIX + "SKILL.md")
+    for candidate in (document, parked):
+        try:
+            if candidate.is_file() and candidate.read_bytes() == Path(source_md).read_bytes():
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def install_folder_skill(md, target, slug, excluded, overwrite, library_id=None, owner=None, commit=None):
@@ -2382,6 +2456,7 @@ def import_folder(data):
             except (OSError, ValueError) as exc:
                 item.update(ok=False, error=str(exc))
             results.append(item)
+    enable_results(results, selected_targets, data.get("enable"))
     return {"ok": True, "folderId": folder_id, "count": len(definitions), "results": results}
 
 
@@ -2706,7 +2781,7 @@ class Handler(BaseHTTPRequestHandler):
         claims = folder_claims(registered_folders(), targets) if overwrite else {}
         results = []
         for target in selected:
-            item = {"targetId": target.id}
+            item = {"targetId": target.id, "slug": dest_slug}
             if target.workspace:
                 item["agentId"] = target.id
             try:
@@ -2720,11 +2795,19 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("这个目录名用于 OpenBot 内置技能")
                     set_managed_injection(target.workspace, slot, True)
                 else:
-                    install_folder_skill(definition, target, dest_slug, set(), overwrite, library_id)
+                    existing = [root / dest_slug for root in target.roots if (root / dest_slug).exists()]
+                    if existing and not overwrite:
+                        if not (data.get("enable") is True and all(
+                                installed_copy_matches(definition, folder) for folder in existing)):
+                            raise ValueError("目标已存在同名技能，勾选「覆盖同名」可替换")
+                        item["skipped"] = True
+                    else:
+                        install_folder_skill(definition, target, dest_slug, set(), overwrite, library_id)
                 item["ok"] = True
             except (OSError, ValueError) as exc:
                 item.update(ok=False, error=str(exc))
             results.append(item)
+        enable_results(results, selected, data.get("enable"))
         return {"ok": all(r["ok"] for r in results), "results": results}
 
     def api_install_path(self, data):

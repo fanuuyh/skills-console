@@ -223,9 +223,10 @@
     <input type="text" id="instAs" placeholder="my-skill">
     <div class="targets" id="instTargets"></div>
     <div class="row">
-      <label class="chk left"><input type="checkbox" id="instOverwrite"> 覆盖同名</label>
+      <label class="chk left"><input type="checkbox" id="instEnable" checked> 安装后开启注入</label>
+      <label class="chk"><input type="checkbox" id="instOverwrite"> 覆盖同名</label>
       <button onclick="closeModals()">取消</button>
-      <button class="primary" id="instGo">复制</button>
+      <button class="primary" id="instGo">安装并开启</button>
     </div>
   </div>
 </div>
@@ -266,8 +267,9 @@
       <label class="chk"><input type="checkbox" id="fpOverwrite"> 覆盖同名技能</label>
     </details>
     <div class="row">
+      <label class="chk left"><input type="checkbox" id="fpEnable" checked> 安装后开启注入</label>
       <button type="button" onclick="closeModals()">取消</button>
-      <button class="primary" id="fpGo" type="submit">添加文件夹</button>
+      <button class="primary" id="fpGo" type="submit">添加并开启</button>
     </div>
   </form>
 </div>
@@ -1292,11 +1294,17 @@ function updateTargetSummary(container){
     : '未选注入位置：只登记文件夹，不复制技能。';
 }
 
+function updateInstallButton(){
+  const enable = el('instEnable').checked;
+  el('instGo').textContent = enable ? '安装并开启' : '仅复制';
+}
+
 function openInstall(json, action){
   const src = JSON.parse(json);
   const activate = action.startsWith('安装并开启');
   el('instTitle').textContent = activate ? '安装并开启注入' : '选择安装位置';
-  el('instGo').textContent = activate ? '安装并开启' : '复制';
+  el('instEnable').checked = true;
+  updateInstallButton();
   el('instSub').textContent = `来源：${src.name}（${src.scope}）`;
   el('instAs').value = '';
   el('instAs').placeholder = src.slug || 'my-skill';
@@ -1307,17 +1315,24 @@ function openInstall(json, action){
   el('instGo').dataset.json = json;
 }
 
+el('instEnable').addEventListener('change', updateInstallButton);
+
 el('instGo').onclick = async () => {
   const src = JSON.parse(el('instGo').dataset.json);
   const targets = [...el('instTargets').querySelectorAll('input:checked')].map(i => i.value);
   if (!targets.length) return toast('请选择安装位置', 'bad');
+  const enable = el('instEnable').checked;
   el('instGo').disabled = true;
   const r = await api('/api/install', {source:{scope:src.scope, slug:src.slug, relativePath:src.relativePath},
-    as:el('instAs').value.trim(), targets, overwrite:el('instOverwrite').checked});
+    as:el('instAs').value.trim(), targets, overwrite:el('instOverwrite').checked, enable});
   el('instGo').disabled = false;
   closeModals();
-  if (r.ok) toast(`已处理 ${r.results.length} 个安装位置`, 'ok');
-  else {
+  if (r.ok) {
+    const warnings = (r.results || []).flatMap(x => x.enable?.errors || []);
+    toast(warnings.length
+      ? `已安装 ${r.results.length} 处，${warnings.length} 处开启失败：${warnings.slice(0, 2).join('；')}`
+      : `已${enable ? '安装并开启' : '复制到'} ${r.results.length} 处`, warnings.length ? 'bad' : 'ok');
+  } else {
     const bad = (r.results || []).filter(x => !x.ok);
     toast(bad.length ? `失败：${bad.map(b => b.error).join('；')}` : (r.error || '失败'), 'bad');
   }
@@ -1338,11 +1353,17 @@ function openFolderForm(path = '', targetId = ''){
   el('fpAs').value = '';
   el('fpOptions').open = false;
   el('fpOverwrite').checked = false;
+  el('fpEnable').checked = true;
+  el('fpGo').textContent = '添加并开启';
   el('fpTargets').innerHTML = renderInstallTargets(targetId);
   updateTargetSummary(el('fpTargets'));
   el('ovFromPath').classList.add('on');
   el('fpPath').focus();
 }
+
+el('fpEnable').addEventListener('change', () => {
+  el('fpGo').textContent = el('fpEnable').checked ? '添加并开启' : '仅添加';
+});
 
 el('btnFromPath').onclick = () => openFolderForm();
 el('fpForm').onsubmit = async event => {
@@ -1351,10 +1372,11 @@ el('fpForm').onsubmit = async event => {
   const targets = [...el('fpTargets').querySelectorAll('input:checked')].map(i => i.value);
   const path = el('fpPath').value.trim();
   if (!path) return toast('请填写本机文件夹路径', 'bad');
+  const enable = el('fpEnable').checked;
   el('fpGo').disabled = true;
   try {
     const r = await api('/api/folders', {
-      path, targets,
+      path, targets, enable,
       as: el('fpOptions').open ? el('fpAs').value.trim() : '',
       overwrite: el('fpOptions').open && el('fpOverwrite').checked,
     });
@@ -1362,18 +1384,20 @@ el('fpForm').onsubmit = async event => {
     const failures = r.results.filter(x => !x.ok);
     const installed = r.results.filter(x => x.ok && !x.skipped);
     const skipped = r.results.filter(x => x.skipped).length;
+    const warnings = r.results.flatMap(x => x.enable?.errors || []);
     state.view = 'folder:' + r.folderId;
     state.folderTarget = '';
     el('q').value = state.q = '';
     closeModals();
     let message = `文件夹有 ${r.count} 项技能`;
-    if (targets.length) message += `，新装 ${installed.length} 项`;
+    if (targets.length) message += `，${enable ? '安装并开启' : '新装'} ${installed.length} 项`;
     if (skipped) message += `，${skipped} 项已安装`;
     if (failures.length) {
       const detail = failures.slice(0, 3).map(x => `${x.slug}（${x.error}）`).join(' · ');
       message += `，${failures.length} 项未装。${detail}`;
     }
-    toast(message, failures.length ? 'bad' : 'ok');
+    if (warnings.length) message += `，${warnings.length} 处开启失败：${warnings.slice(0, 2).join('；')}`;
+    toast(message, failures.length || warnings.length ? 'bad' : 'ok');
     await refresh();
   } catch {
     toast('添加文件夹失败，请确认管理台服务正在运行', 'bad');

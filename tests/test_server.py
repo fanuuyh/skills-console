@@ -348,6 +348,30 @@ class FolderRegistrationTests(SandboxCase):
         self.assertTrue(primary_copy.is_file() and mirror_copy.is_file() and original.is_file())
         self.assertEqual(server.registered_folders(), {})
 
+    def test_install_and_enable_restores_a_parked_copy_and_clears_page_records(self):
+        policy = self.case_dir / "injection-scopes.sqlite3"
+        with patch.object(server, "INJECTION_SCOPES_DB", policy):
+            primary, _ = server.skill_dirs(self.agent)
+            document = write_skill(primary, "demo", "Demo", "Installed skill")
+            parked = document.with_name(server.OFF_PREFIX + document.name)
+            document.rename(parked)
+            source = server.injection_source_id({
+                "scope": "agent:agent-demo", "root": str(primary), "relativePath": "demo/SKILL.md",
+            })
+            target = server.install_targets()["agent-demo"]
+            with sqlite3.connect(policy) as db:
+                db.execute("""CREATE TABLE scope_injection (view TEXT NOT NULL, source TEXT NOT NULL,
+                    enabled INTEGER NOT NULL, PRIMARY KEY (view, source))""")
+                db.executemany("INSERT INTO scope_injection VALUES (?, ?, 0)",
+                               (("agent:agent-demo", source), ("session:openbot:agent-demo:s1", source)))
+            result = server.enable_install_slots(target, ["demo"])
+            self.assertGreaterEqual(result["changed"], 1)
+            self.assertEqual(result["cleared"], 2)
+            self.assertEqual(result["errors"], [])
+            self.assertTrue(document.is_file())
+            self.assertFalse(parked.exists())
+            self.assertEqual(server.read_scope_overrides(), {})
+
     def test_qoder_global_folder_install_and_withdrawal(self):
         root = self.case_dir / "collection"
         original = write_skill(root, "demo", "Demo", "Source skill")
