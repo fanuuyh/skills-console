@@ -49,7 +49,7 @@ from project_sessions import (
     workbuddy_projects,
 )
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 HERE = Path(__file__).resolve().parent
 HOME = Path(os.path.expanduser("~"))
 

@@ -2,6 +2,19 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.2.0] - 2026-12-01
+
+### 新增
+
+- 助手页汇总该助手实际加载的技能：自有技能加共享/全局技能。
+- 项目页汇总该项目生效的技能：项目内技能加工具级技能（共享目录、内置和插件）。
+- 会话页直接展示该会话继承的技能，支持搜索、分类筛选和逐个开关注入。
+
+### 变更
+
+- 导航里的助手/项目计数改为生效技能的来源数；会话项悬停可看生效数量。
+- 页面提示会分别列出自有/项目内与共享/工具级的数量，并说明共享开关的影响范围。
+
 ## [1.1.0] - 2026-12-01
 
 ### 新增
@@ -31,5 +44,6 @@
 - `--port`、`--no-browser`、`--version` 与 `SKILLS_CONSOLE_*` 环境变量。
 - 写接口统一校验 `Host`、`Origin` 和 JSON Content-Type。
 
+[1.2.0]: https://github.com/fanuuyh/skills-console/releases/tag/v1.2.0
 [1.1.0]: https://github.com/fanuuyh/skills-console/releases/tag/v1.1.0
 [1.0.0]: https://github.com/fanuuyh/skills-console/releases/tag/v1.0.0
