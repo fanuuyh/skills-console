@@ -43,6 +43,14 @@
     background:#1b2330;padding:1px 7px;border-radius:99px}
   .navitem .dot{width:7px;height:7px;border-radius:50%;background:#3d4a60;flex:none}
   .navitem.active .dot{background:var(--accent)}
+  .nav-chevron{width:7px;height:7px;margin-right:2px;flex:none;
+    border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg)}
+  .navitem[aria-expanded=true] .nav-chevron{transform:rotate(45deg)}
+  .nav-branch{margin:2px 0 4px 12px;padding-left:6px;border-left:1px solid var(--line)}
+  .nav-branch .group{margin-top:3px}
+  .nav-branch .navitem{padding:5px 8px}
+  .nav-branch .navitem .dot{width:5px;height:5px}
+  .nav-branch .nav-empty{padding:4px 8px;color:var(--dim);font-size:12px}
   main{flex:1;padding:16px 20px 60px;min-width:0}
   .stats{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
   .stat{background:var(--panel);border:1px solid var(--line);border-radius:11px;
@@ -53,6 +61,13 @@
     border-radius:10px;padding:9px 12px;margin-bottom:14px;font-size:12.5px;color:var(--dim);
     font-family:Consolas,monospace;word-break:break-all}
   .pathbar b{color:var(--text);font-family:inherit}
+  .viewhint{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:-6px 0 14px;font-size:12px;color:var(--dim)}
+  .viewhint[hidden]{display:none}
+  .crumb{padding:2px 0;border:0;background:none;color:var(--accent);font:inherit}
+  .crumb:hover{text-decoration:underline}
+  #sessionDetails{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
+  #sessionDetails h2{margin:0 0 10px;font-size:18px;overflow-wrap:anywhere}
+  #sessionDetails p{color:var(--dim);margin:0 0 12px}
   .folder-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:14px;color:var(--dim)}
   .folder-actions:empty{display:none}
   .folder-actions select{font:inherit;padding:6px 9px;border:1px solid var(--line);border-radius:8px;
@@ -154,10 +169,12 @@
 </header>
 
 <div class="layout">
-  <aside id="nav"></aside>
+  <aside id="nav" aria-label="技能与会话导航"></aside>
   <main>
     <div class="stats" id="stats"></div>
     <div class="pathbar" id="pathbar"></div>
+    <div class="viewhint" id="viewHint" hidden></div>
+    <section id="sessionDetails" aria-label="会话信息" hidden></section>
     <div class="folder-actions" id="folderActions"></div>
     <section class="filter-panel" id="skillFilters" aria-label="筛选与批量开关" hidden>
       <div class="category-chips" id="categoryFilters" role="group" aria-label="技能分类"></div>
@@ -273,7 +290,7 @@
 <script>
 const state = {
   data:null, view:'overview', q:'', categories:new Set(), status:'all', dedupe:true,
-  visibleSkills:[], folderAgent:'', changingInjection:false, openSources:new Set(),
+  visibleSkills:[], folderAgent:'', changingInjection:false, openSources:new Set(), expandedNav:new Set(),
 };
 
 const el = (id) => document.getElementById(id);
@@ -310,6 +327,23 @@ function allCopies(){
     ...state.data.platforms.flatMap(platform => platformCopies(platform.id)),
     ...state.data.folders.flatMap(folder => folder.skills),
   ];
+}
+
+function projectSkillCounts(platform){
+  const counts = new Map();
+  for (const skill of platform.skills) {
+    for (const pid of skill.projectIds || []) counts.set(pid, (counts.get(pid) || 0) + 1);
+  }
+  return counts;
+}
+
+function inheritedSkillCount(platformId){
+  const platform = state.data.platforms.find(item => item.id === platformId);
+  return (platform?.skills || []).filter(skill => !(skill.projectIds || []).length).length;
+}
+
+function sharedSkillCount(){
+  return state.data.globals.reduce((total, group) => total + group.skills.length, 0);
 }
 
 function skillKey(skill){
@@ -409,6 +443,21 @@ function renderFilters(list){
   return result;
 }
 
+function branchView(platform, group){
+  return platform === 'openbot' ? 'agent:'+group.id : 'project:'+platform+':'+group.id;
+}
+
+function viewContext(){
+  const [kind, tool, groupId, sessionId] = state.view.split(':');
+  const platform = state.data.platforms.find(item => item.id === (kind === 'agent' ? 'openbot' : tool));
+  if (!platform || !['platform', 'agent', 'project', 'session'].includes(kind)) return {};
+  if (kind === 'platform') return {platform};
+  const groups = platform.id === 'openbot' ? state.data.agents : platform.projects;
+  const group = groups?.find(item => item.id === (kind === 'agent' ? tool : groupId));
+  const session = group?.sessions?.find(item => item.id === sessionId);
+  return {platform, group, session};
+}
+
 function renderNav(){
   const d = state.data;
   const rows = [];
@@ -416,7 +465,33 @@ function renderNav(){
   rows.push(navItem('overview','全部技能', d.stats.copies));
   rows.push('<div class="group">按工具</div>');
   for (const platform of d.platforms) {
-    rows.push(navItem('platform:'+platform.id, platform.label, platform.count));
+    const toolView = 'platform:'+platform.id;
+    const toolExpanded = state.expandedNav.has(toolView);
+    rows.push(navItem(toolView, platform.label, platform.count, {expanded:toolExpanded}));
+    if (!toolExpanded) continue;
+    const isOpenBot = platform.id === 'openbot';
+    const groups = isOpenBot ? d.agents : (platform.projects || []);
+    const skillCounts = isOpenBot ? null : projectSkillCounts(platform);
+    rows.push('<div class="nav-branch"><div class="group">' + (isOpenBot ? '助手' : '项目') + '</div>');
+    if (!groups.length) rows.push('<div class="nav-empty">暂无本地' + (isOpenBot ? '助手' : '项目') + '</div>');
+    for (const group of groups){
+      const label = group.name + (isOpenBot && group.title ? ' · ' + group.title : '');
+      const sessions = group.sessions || [];
+      const skillCount = isOpenBot ? (group.skills || []).length : (skillCounts.get(group.id) || 0);
+      const groupView = branchView(platform.id, group);
+      const groupExpanded = state.expandedNav.has(groupView);
+      rows.push(navItem(groupView, label, skillCount,
+        {expanded:groupExpanded, detail: `${skillCount} 个技能 · ${sessions.length} 个会话`}));
+      if (!groupExpanded) continue;
+      rows.push('<div class="nav-branch"><div class="group">会话 · ' + sessions.length + '</div>');
+      if (!sessions.length) rows.push('<div class="nav-empty">暂无本地会话</div>');
+      for (const session of sessions){
+        const title = session.title || '未命名会话';
+        rows.push(navItem('session:'+platform.id+':'+group.id+':'+session.id, title, null, {detail:sessionDate(session)}));
+      }
+      rows.push('</div>');
+    }
+    rows.push('</div>');
   }
   if (d.folders?.length || d.folderError) {
     rows.push('<div class="group">技能文件夹</div>');
@@ -429,18 +504,27 @@ function renderNav(){
   for (const g of d.globals) rows.push(navItem(g.scope, g.label.replace('全局 ',''), g.skills.length));
   rows.push(navItem('store','技能库', d.store.length));
   rows.push(navItem('managed','OpenBot 内置模板', d.managed.length));
-  rows.push(`<div class="group">Agent（${d.agents.length}）</div>`);
-  for (const a of d.agents) {
-    rows.push(navItem('agent:'+a.id, a.name + (a.title ? ' · ' + a.title : ''), a.skills.length));
-  }
+  const offset = el('nav').scrollTop;
   el('nav').innerHTML = rows.join('');
+  el('nav').scrollTop = offset;
 }
 
-function navItem(key, label, count){
+function navItem(key, label, count, {detail='', expanded} = {}){
   const active = state.view === key ? ' active' : '';
-  return `<button class="navitem${active}" data-view="${esc(key)}"${active ? ' aria-current="page"' : ''}><span class="dot"></span>
+  const disclosure = expanded !== undefined;
+  const expansion = disclosure ? ` aria-expanded="${expanded}"` : '';
+  return `<button class="navitem${active}" data-view="${esc(key)}"${active ? ' aria-current="page"' : ''}${expansion}
+    title="${esc(detail ? label+' · '+detail : label)}"><span class="${disclosure ? 'nav-chevron' : 'dot'}" aria-hidden="true"></span>
     <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(label)}</span>
-    <span class="cnt">${count}</span></button>`;
+    ${count === null ? '' : '<span class="cnt">' + count + '</span>'}</button>`;
+}
+
+function sessionDate(session){
+  return session.updatedAt ? new Date(session.updatedAt).toLocaleString('zh-CN', {hour12:false}) : '';
+}
+
+function crumb(view, name){
+  return `<button type="button" class="crumb" data-view="${esc(view)}">${esc(name)}</button>`;
 }
 
 function renderFolderActions(folder, copy){
@@ -459,10 +543,17 @@ function render(){
   const d = state.data;
   if (!d){ el('cards').innerHTML = '<div class="empty">读取中…</div>'; return; }
   el('stamp').textContent = '扫描于 ' + d.generatedAt;
+  let context = viewContext();
+  if (context.platform && (state.view.startsWith('session:') && !context.session ||
+      /^(agent|project):/.test(state.view) && !context.group)){
+    state.view = context.group ? branchView(context.platform.id, context.group) : 'platform:'+context.platform.id;
+    context = viewContext();
+  }
+  const {platform, group, session} = context;
   renderNav();
 
   el('stats').innerHTML = [
-    ['Agent', d.stats.agents],
+    ['OpenBot 助手', d.stats.agents],
     ['技能来源', d.stats.copies],
     ['去重后', d.stats.unique],
     ['技能库', d.stats.store],
@@ -476,6 +567,22 @@ function render(){
   const groupedView = state.view === 'overview' || state.view.startsWith('platform:');
 
   el('folderActions').innerHTML = '';
+  el('sessionDetails').hidden = !session;
+  el('q').disabled = Boolean(session);
+  if (session){
+    el('viewHint').hidden = true;
+    const parent = branchView(platform.id, group);
+    el('pathbar').innerHTML = crumb('platform:'+platform.id, platform.label) + ' › ' + crumb(parent, group.name) + ' › 会话';
+    const detail = [sessionDate(session), session.archived ? '已归档' : ''].filter(Boolean).join(' · ');
+    el('sessionDetails').innerHTML = '<h2>' + esc(session.title || '未命名会话') + '</h2>'
+      + (detail ? '<p>' + esc(detail) + '</p>' : '')
+      + crumb(parent, platform.id === 'openbot' ? '管理助手技能' : '管理项目技能');
+    el('skillFilters').hidden = true;
+    el('tools').style.display = 'none';
+    el('cards').innerHTML = '';
+    state.visibleSkills = [];
+    return;
+  }
   if (folder){
     list = folderCopy ? folderCopy.skills : folder.skills;
     pathInfo = `<b>${esc(folder.name)}</b> ｜ ${esc(folder.path)}${folder.available ? '' : ' ｜ 源文件夹不可用'}`;
@@ -484,7 +591,6 @@ function render(){
     list = allCopies();
     pathInfo = '<b>全部技能</b> ｜ ' + d.platforms.map(p => esc(p.label)).join(' · ');
   } else if (state.view.startsWith('platform:')){
-    const platform = d.platforms.find(p => 'platform:'+p.id === state.view);
     if (platform) {
       list = platformCopies(platform.id);
       pathInfo = '<b>' + esc(platform.label) + '</b>';
@@ -501,13 +607,30 @@ function render(){
     pathInfo = g ? `<b>${esc(g.label)}</b> ｜ ${esc(g.path)} ｜ 开关影响使用此目录的 agent` : '';
     titleNote = 'global';
   } else if (state.view.startsWith('agent:')){
-    const a = d.agents.find(x => x.id === state.view.split(':')[1]);
-    list = a ? a.skills : [];
-    pathInfo = a ? `<b>${esc(a.name)}</b> ｜ ${esc(a.path)} ｜ 移除会进 .trash，可找回` : '';
+    list = group.skills;
+    pathInfo = crumb('platform:openbot', 'OpenBot') + `<b>› ${esc(group.name)}</b> ｜ ${esc(group.path)}`;
     titleNote = 'agent';
+  } else if (state.view.startsWith('project:') && group){
+    list = platformCopies(platform.id).filter(skill => skill.projectIds?.includes(group.id));
+    const paths = group.paths.length ? ' ｜ ' + group.paths.map(esc).join(' · ') : '';
+    pathInfo = crumb('platform:'+platform.id, platform.label) + `<b>› ${esc(group.name)}</b>` + paths;
   }
 
   el('pathbar').innerHTML = pathInfo;
+  const hint = el('viewHint');
+  hint.hidden = true;
+  hint.innerHTML = '';
+  if (state.view.startsWith('agent:') && group){
+    const shared = sharedSkillCount();
+    hint.hidden = false;
+    hint.innerHTML = `本页只列该助手的专属技能（${list.length} 条来源）；另有 ${shared} 条共享/全局来源对所有助手生效。`
+      + crumb('platform:openbot', '查看 OpenBot 全部');
+  } else if (state.view.startsWith('project:') && group && platform){
+    const toolWide = inheritedSkillCount(platform.id);
+    hint.hidden = false;
+    hint.innerHTML = `本页只列项目内技能（${list.length} 条来源）；另有 ${toolWide} 条工具级来源对所有项目生效。`
+      + crumb('platform:'+platform.id, '查看 '+platform.label+' 全部');
+  }
   const tools = el('tools');
   tools.style.display = groupedView ? 'flex' : 'none';
   if (groupedView){
@@ -520,7 +643,8 @@ function render(){
   state.visibleSkills = list;
   if (!list.length){
     const filtering = state.q || state.categories.size || state.status !== 'all';
-    el('cards').innerHTML = `<div class="empty">${filtering ? '没有匹配的技能' : '这里还没有技能'}</div>`;
+    const empty = filtering ? '没有匹配的技能' : state.view.startsWith('project:') ? '这里还没有项目技能' : '这里还没有技能';
+    el('cards').innerHTML = `<div class="empty">${empty}</div>`;
     return;
   }
   el('cards').innerHTML = list.map((s, index) => card(s, titleNote, index, catalog)).join('');
@@ -542,13 +666,14 @@ function injectionButton(injection, label, index){
   const target = index === undefined ? '' : `data-location-index="${index}"`;
   const hints = {
     file: '重命名技能说明文件，让该工具不再加载它',
+    link: '移动此工具的技能链接，保留原始技能文件',
     workbuddy: '写入 WorkBuddy 的 skillOverrides',
     qwen: '改千问技能记录，重启千问后生效',
     managed: '切换此 agent 的内置技能副本，新会话加载最新状态',
   };
   const title = injection.mode === 'name-only' ? '只把技能名字给模型，正文按需加载'
     : injection.mode === 'user-invocable-only' ? '隐藏自动注入，仅手动调用'
-    : injection.scope.startsWith('global:') ? '更改共享技能目录，影响使用此目录的 agent'
+    : injection.shared || injection.scope.startsWith('global:') ? '更改共享技能，影响使用该文件的工具和助手'
     : hints[injection.mechanism] || '切换该来源的技能注入';
   return `<button class="injection-toggle" data-action="injection" ${target}
     ${role} aria-label="${esc(label)} 的技能注入" title="${title}">${status}</button>`;
@@ -974,13 +1099,21 @@ function closeModals(){
 document.querySelectorAll('.overlay').forEach(o => o.addEventListener('click', e => { if (e.target === o) closeModals(); }));
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModals(); });
 
-el('nav').addEventListener('click', e => {
-  const item = e.target.closest('.navitem');
+function selectView(e){
+  const item = e.target.closest('[data-view]');
   if (!item) return;
-  state.view = item.dataset.view;
+  const view = item.dataset.view;
+  if (item.hasAttribute('aria-expanded')){
+    if (!state.expandedNav.delete(view)) state.expandedNav.add(view);
+  } else if (item.classList.contains('crumb')){
+    state.expandedNav.add(view);
+  }
+  state.view = view;
   state.folderAgent = '';
   render();
-});
+  el('nav').querySelector('[aria-current="page"]')?.focus({preventScroll:true});
+}
+for (const id of ['nav', 'pathbar', 'sessionDetails']) el(id).addEventListener('click', selectView);
 
 el('q').addEventListener('input', e => { state.q = e.target.value; render(); });
 el('categoryFilters').addEventListener('click', event => {
