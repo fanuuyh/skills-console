@@ -123,6 +123,9 @@
   .injection-toggle[aria-pressed=mixed]::before{
     background:radial-gradient(circle at 11px 50%,#e6edf3 0 3px,transparent 4px),#79601d}
   .empty{color:var(--dim);padding:36px 6px;text-align:center}
+  .more-cards{grid-column:1/-1;border:1px dashed var(--line);background:transparent;color:var(--dim);
+    padding:10px;border-radius:10px;font-size:13px}
+  .more-cards:hover{border-color:#38465c;color:var(--text)}
   .overlay{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;
     z-index:50;padding:20px}
   .overlay.on{display:flex}
@@ -318,6 +321,7 @@
 const state = {
   data:null, view:'overview', q:'', categories:new Set(), status:'all', dedupe:true,
   visibleSkills:[], folderTarget:'', changingInjection:false, openSources:new Set(), expandedNav:new Set(),
+  limit:120, limitKey:'',
 };
 
 const el = (id) => document.getElementById(id);
@@ -755,7 +759,16 @@ function render(){
     el('cards').innerHTML = `<div class="empty">${empty}</div>`;
     return;
   }
-  el('cards').innerHTML = list.map((s, index) => card(s, titleNote, index, catalog)).join('');
+  const limitKey = [state.view, state.q, [...state.categories].sort().join(','), state.status, state.dedupe].join('|');
+  if (limitKey !== state.limitKey){
+    state.limitKey = limitKey;
+    state.limit = 120;
+  }
+  const shown = list.slice(0, state.limit);
+  const more = list.length > shown.length
+    ? `<button type="button" class="more-cards" data-action="more">显示更多（还剩 ${list.length - shown.length} 项）</button>`
+    : '';
+  el('cards').innerHTML = shown.map((s, index) => card(s, titleNote, index, catalog)).join('') + more;
 }
 
 function injectionStatus(injection){
@@ -903,6 +916,11 @@ el('cards').addEventListener('toggle', event => {
 
 el('cards').addEventListener('click', event => {
   const action = event.target.closest('[data-action]');
+  if (action?.dataset.action === 'more'){
+    state.limit += 120;
+    render();
+    return;
+  }
   const card = action?.closest('[data-skill-index]');
   const skill = card && state.visibleSkills[Number(card.dataset.skillIndex)];
   if (!skill) return;
@@ -1064,9 +1082,10 @@ async function runBatch(){
   state.changingInjection = batchRunning = true;
   el('batchCancel').hidden = el('batchConfirm').hidden = true;
   renderBatchList('batchReminders', []);
-  const limit = state.data.batchLimit || 500;
+  const limit = Math.min(state.data.batchLimit || 500, 60);
   let changed = 0, skipped = 0, done = 0;
   const errors = [];
+  let failed = false;
   const total = sourceItems.length + scopeItems.length;
   for (let start = 0; start < sourceItems.length; start += limit){
     const chunk = sourceItems.slice(start, start + limit);
@@ -1077,9 +1096,13 @@ async function runBatch(){
       changed += response.changed;
       skipped += response.skipped;
       for (const result of response.results || []){
-        if (!result.ok) errors.push(`${result.name}：${result.error}`);
+        if (!result.ok){
+          failed = true;
+          errors.push(`${result.name}：${result.error}`);
+        }
       }
     } catch (err) {
+      failed = true;
       for (const item of chunk) errors.push(`${item.name}：${err.message || '未收到结果，请查看刷新后的状态'}`);
     }
     done += chunk.length;
@@ -1096,10 +1119,13 @@ async function runBatch(){
     }
     done += chunk.length;
   }
-  if (sourceItems.length){
+  const folderItems = sourceItems.some(item => item.folderId !== undefined);
+  if (failed || folderItems){
     el('batchSummary').textContent = '正在刷新注入状态…';
     await refresh();
   } else {
+    for (const item of sourceItems) applySourceEnabled(item, enabled);
+    scanRequest++;
     render();
   }
   state.changingInjection = batchRunning = false;
@@ -1150,6 +1176,30 @@ async function changeScopeInjection(view, items, enabled, button){
   }
 }
 
+function walkSkills(data, visit){
+  const groups = [data.agents, data.globals, data.platforms, data.folders,
+    (data.folders || []).flatMap(folder => folder.copies || [])];
+  for (const group of groups) for (const item of group || []) for (const skill of item.skills || []) visit(skill);
+  for (const skill of [...(data.store || []), ...(data.managed || [])]) visit(skill);
+}
+
+function applySourceEnabled(payload, enabled){
+  const norm = value => String(value || '').replace(/\\/g, '/').toLowerCase();
+  const scope = payload.scope, root = norm(payload.root), relative = norm(payload.relativePath);
+  const flip = injection => {
+    if (!injection || injection.view) return;
+    if (injection.scope !== scope) return;
+    if (!relative || norm(injection.relativePath) !== relative) return;
+    if (root && injection.root && norm(injection.root) !== root) return;
+    injection.enabled = enabled;
+    if ('sourceEnabled' in injection) injection.sourceEnabled = enabled;
+  };
+  walkSkills(state.data, skill => {
+    flip(skill.injection);
+    for (const location of skill.locations || []) flip(location.injection);
+  });
+}
+
 async function changeInjection(payload, button){
   if (state.changingInjection) return;
   state.changingInjection = true;
@@ -1158,10 +1208,16 @@ async function changeInjection(payload, button){
     const r = await api('/api/injection', payload);
     if (r.ok) {
       toast(r.changed ? `已${payload.enabled ? '开启' : '关闭'} ${r.changed} 项技能注入` : '技能已处于目标状态', 'ok');
+      if (r.errors?.length) await refresh();
+      else {
+        applySourceEnabled(payload, payload.enabled);
+        scanRequest++;
+        render();
+      }
     } else {
       toast(r.error || `已更改 ${r.changed} 项。${r.errors?.slice(0, 3).join(' · ') || '更改失败'}`, 'bad');
+      await refresh();
     }
-    await refresh();
   } catch {
     toast('保存开关失败，请重新扫描后再试', 'bad');
   } finally {
@@ -1490,7 +1546,7 @@ el('clearFilters').onclick = () => {
   el('q').focus();
 };
 el('dedupe').addEventListener('change', e => { state.dedupe = e.target.checked; render(); });
-el('btnRefresh').onclick = () => refresh();
+el('btnRefresh').onclick = () => refresh(true);
 el('btnStop').onclick = async () => {
   if (!confirm('停止管理台服务？关掉窗口也可以停。')) return;
   await api('/api/shutdown', {});
@@ -1498,10 +1554,10 @@ el('btnStop').onclick = async () => {
 };
 
 let scanRequest = 0;
-async function refresh(){
+async function refresh(fresh = false){
   const request = ++scanRequest;
   try {
-    const data = await api('/api/inventory');
+    const data = await api('/api/inventory' + (fresh ? '?fresh=1' : ''));
     if (request !== scanRequest) return;
     if (!Array.isArray(data.agents)) throw new Error('inventory');
     state.data = data;
