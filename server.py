@@ -14,12 +14,14 @@ toggles their injection from one page. Standard library only.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import errno
 import hashlib
 from dataclasses import dataclass, field
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -44,12 +46,13 @@ from project_sessions import (
     dsh_profiles,
     dsh_projects,
     openbot_sessions,
+    qoder_projects,
     qwen_projects,
     read_json_object,
     workbuddy_projects,
 )
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 HERE = Path(__file__).resolve().parent
 HOME = Path(os.path.expanduser("~"))
 
@@ -66,6 +69,7 @@ MANAGED_DIR = LOCALAPPDATA / "Programs" / "OpenBot" / "resources" / "managed-ski
 TRASH_DIR = HERE / ".trash"
 FOLDERS_FILE = HERE / "skill-folders.json"
 CATEGORIES_FILE = HERE / "categories.json"
+INJECTION_SCOPES_DB = HERE / "injection-scopes.sqlite3"
 PINYIN_FILE = HERE / "pinyin-data.json"
 BATCH_LIMIT = 500
 OFF_PREFIX = ".skills-manager-off-"
@@ -73,6 +77,7 @@ OFF_SUFFIX = ".off"
 MANAGED_OWNER = ".openbot-managed.json"
 MANAGED_BLOCK = ".skills-manager-disabled"
 LIBRARY_ORIGIN = ".skills-manager-library.json"
+FOLDER_ORIGIN = ".skills-manager-folder.json"
 MUTATIONS = threading.RLock()
 
 SKIP_DIRS = {"__pycache__", ".git", ".github", ".idea", ".vscode", "node_modules", ".pytest_cache"}
@@ -85,7 +90,17 @@ PLATFORMS = {
     "codex": ("Codex", "OpenAI"),
     "qwen": ("千问", "Qianwen Qwen QwenWork 通义"),
     "antigravity": ("Antigravity", "Google Gemini"),
+    "qoder-cn": ("Qoder CN", "QoderCN Qoder 中国版"),
 }
+PROJECT_SKILL_DIRS = {
+    "dsh": (".dsh", ".agents"),
+    "workbuddy": (".codebuddy", ".workbuddy", ".agents"),
+    "codex": (".agents",),
+    "qwen": (".qwen", ".agents"),
+    "antigravity": (".agents", ".agent"),
+    "qoder-cn": (".qoder", ".agents"),
+}
+LINK_SKILL_PLATFORMS = {"codex", "antigravity", "qoder-cn"}
 
 CATEGORY_TERMS = {
     "编程开发": (
@@ -557,6 +572,7 @@ def tool_homes():
         "codex": Path(os.environ.get("CODEX_HOME") or HOME / ".codex"),
         "qwen": LOCALAPPDATA / "Qianwen" / "User Data" / "qwen-agent",
         "antigravity": HOME / ".gemini",
+        "qoder-cn": HOME / ".qoder-cn",
     }
 
 
@@ -567,6 +583,18 @@ def tool_projects(homes):
         "codex": codex_projects(homes["codex"]),
         "qwen": qwen_projects(homes["qwen"], HOME / "Qianwen" / "AgentWorkspaces"),
         "antigravity": antigravity_projects(homes["antigravity"]),
+        "qoder-cn": qoder_projects(homes["qoder-cn"], APPDATA / "com.qodercn.app.stable" / "main.sqlite"),
+    }
+
+
+def user_install_roots(homes):
+    return {
+        "dsh": homes["dsh"] / "skills",
+        "workbuddy": homes["workbuddy"] / "skills",
+        "codex": homes["codex"] / "skills",
+        "qwen": HOME / ".qwen" / "skills",
+        "antigravity": homes["antigravity"] / "config" / "skills",
+        "qoder-cn": homes["qoder-cn"] / "skills",
     }
 
 
@@ -623,6 +651,10 @@ def catalog_roots(homes=None, projects=None):
             *(SkillRoot(gemini / client / "builtin" / "skills", f"{client} 内置技能", max_depth=1)
               for client in ANTIGRAVITY_CLIENTS),
         ],
+        "qoder-cn": [
+            SkillRoot(homes["qoder-cn"] / "skills", "Qoder CN 用户技能"),
+            SkillRoot(GLOBAL_AGENTS, "共享技能"),
+        ],
     }
     for profile in dsh_profiles(dsh):
         roots["dsh"].append(SkillRoot(profile / "skills", "配置档技能", flat_files=True))
@@ -636,20 +668,13 @@ def catalog_roots(homes=None, projects=None):
         roots["qwen"].append(qianwen_root(path))
         roots["qwen"].extend(installed_plugins(path.parent / "plugins" / "installed_plugins.json"))
 
-    project_folders = {
-        "dsh": (".dsh", ".agents"),
-        "workbuddy": (".codebuddy", ".workbuddy", ".agents"),
-        "codex": (".agents",),
-        "qwen": (".qwen", ".agents"),
-        "antigravity": (".agents", ".agent"),
-    }
     for platform, groups in projects.items():
         for project in groups:
             for path in project["paths"]:
                 workspace = Path(path)
                 candidates = repository_paths(workspace) if platform in ("codex", "antigravity") else [workspace]
                 for directory in candidates:
-                    for folder in project_folders[platform]:
+                    for folder in PROJECT_SKILL_DIRS[platform]:
                         roots[platform].append(SkillRoot(
                             directory / folder / "skills", "项目技能", flat_files=platform == "dsh",
                             project_id=project["id"], max_depth=1 if platform == "antigravity" else None,
@@ -736,7 +761,7 @@ def scan_platforms(known_roots, openbot_copies, projects):
             paths.append(str(root.path))
             qwen_states = qwen_enabled_map(root.path) if platform == "qwen" else {}
             plugin = is_plugin_root(root)
-            for file, source_path, alias, parked in platform_definitions(root, platform in ("codex", "antigravity")):
+            for file, source_path, alias, parked in platform_definitions(root, platform in LINK_SKILL_PLATFORMS):
                 try:
                     normalized_file = file.resolve(strict=True)
                 except (OSError, RuntimeError):
@@ -760,7 +785,7 @@ def scan_platforms(known_roots, openbot_copies, projects):
                     elif platform == "qwen" and folder in qwen_states:
                         item["disabled"] = item["disabled"] or not qwen_states[folder]
                         mechanism = "qwen"
-                    elif platform == "workbuddy" and not plugin:
+                    elif platform == "workbuddy" and not (plugin or project_ids or (file.parent / FOLDER_ORIGIN).is_file()):
                         mechanism = "workbuddy"
                         override = overrides.get(item["name"])
                         if override in ("on", "name-only", "user-invocable-only", "off"):
@@ -1124,11 +1149,12 @@ def inventory():
     openbot_copies = installed + store + managed
     homes = tool_homes()
     projects = tool_projects(homes)
+    targets = install_targets(homes, projects, agents)
     platforms = scan_platforms(catalog_roots(homes, projects), openbot_copies, projects)
     platform_skills = [s for platform in platforms for s in platform["skills"]]
     folders, folder_error = [], ""
     try:
-        folders = scan_registered_folders(agents, installed + platform_skills)
+        folders = scan_registered_folders(targets, installed + platform_skills)
     except (OSError, ValueError, KeyError, TypeError):
         folder_error = "无法读取技能文件夹记录"
     every = openbot_copies + platform_skills + [skill for folder in folders for skill in folder["skills"]]
@@ -1139,6 +1165,15 @@ def inventory():
             by_hash[s["hash"]] = by_hash.get(s["hash"], 0) + 1
     for s in every:
         s["copies"] = by_hash.get(s["hash"], 1) if s["hash"] else 1
+        if injection := s.get("injection"):
+            injection["id"] = injection_source_id(injection)
+
+    scope_error = ""
+    try:
+        scope_overrides = read_scope_overrides()
+    except (OSError, sqlite3.Error):
+        scope_overrides = {}
+        scope_error = "无法读取单独的注入设置，请检查 injection-scopes.sqlite3。"
 
     return {
         "generatedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -1153,11 +1188,15 @@ def inventory():
         },
         "agents": agents,
         "folders": folders,
+        "installTargets": [target.summary() for target in targets.values()],
         "folderError": folder_error,
         "globals": globals_,
         "store": store,
         "managed": managed,
         "platforms": platforms,
+        "scopeOverrides": scope_overrides,
+        "scopeError": scope_error,
+        "codexScopeCommand": codex_scope_command(),
         "categoryNames": CATEGORY_NAMES,
         "categoryError": category_error,
         "batchLimit": BATCH_LIMIT,
@@ -1201,6 +1240,223 @@ def write_json(path, data, expected=None):
             pending.unlink(missing_ok=True)
 
 
+def injection_source_id(injection):
+    """Identify the installation slot, including when its definition is parked or edited."""
+    key = (
+        injection["scope"],
+        os.path.normcase(injection.get("root") or ""),
+        os.path.normcase(injection["relativePath"]),
+    )
+    return hashlib.sha256(json.dumps(key, ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
+
+
+def read_scope_overrides():
+    if not INJECTION_SCOPES_DB.exists():
+        return {}
+    overrides = {}
+    uri = INJECTION_SCOPES_DB.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+        for scope, source, enabled in db.execute("SELECT view, source, enabled FROM scope_injection"):
+            overrides.setdefault(scope, {})[source] = bool(enabled)
+    return overrides
+
+
+def skills_for_scope(data, scope):
+    if not isinstance(scope, str):
+        raise ValueError("请选择工具、助手、项目或会话")
+    parts = scope.split(":")
+    kind = parts[0]
+    if len(parts) != {"platform": 2, "agent": 2, "project": 3, "session": 4}.get(kind):
+        raise ValueError("请选择工具、助手、项目或会话")
+    tool = "openbot" if kind == "agent" else parts[1]
+    platform = next((item for item in data["platforms"] if item["id"] == tool), None)
+    if platform is None or (kind == "project" and tool == "openbot"):
+        raise ValueError("找不到这个工具或项目")
+
+    shared = [skill for skill in platform["skills"] if not skill["projectIds"]]
+    if tool == "openbot":
+        shared = [skill for group in data["globals"] for skill in group["skills"]]
+    if kind == "platform":
+        return shared + platform["skills"] if tool == "openbot" else shared
+
+    groups = data["agents"] if tool == "openbot" else platform["projects"]
+    group_id = parts[2] if kind == "session" else parts[-1]
+    group = next((item for item in groups if item["id"] == group_id), None)
+    if group is None:
+        raise ValueError("找不到这个助手或项目，请重新扫描")
+    if kind == "session" and not any(item["id"] == parts[3] for item in group["sessions"]):
+        raise ValueError("找不到这个会话，请重新扫描")
+    own = group["skills"] if tool == "openbot" else [
+        skill for skill in platform["skills"] if group["id"] in skill["projectIds"]
+    ]
+    return own + shared
+
+
+def update_scope_injection(data, snapshot=None):
+    scope, items, enabled = data.get("view"), data.get("items"), data.get("enabled")
+    if "enabled" not in data or (enabled is not None and type(enabled) is not bool):
+        raise ValueError("请选择开启、关闭或恢复来源默认")
+    if not isinstance(items, list) or not 1 <= len(items) <= BATCH_LIMIT:
+        raise ValueError(f"请选择 1 到 {BATCH_LIMIT} 个注入位置")
+    if not all(isinstance(item, str) and re.fullmatch(r"[a-f0-9]{24}", item) for item in items):
+        raise ValueError("注入位置格式有误")
+
+    # Validate against this view, never pass a scoped edit through to the source mutators.
+    if snapshot is None:
+        snapshot = inventory()
+    allowed = {skill["injection"]["id"] for skill in skills_for_scope(snapshot, scope)
+               if "injection" in skill}
+    unique = set(items)
+    if not unique <= allowed:
+        raise ValueError("有技能已不在这个范围，请重新扫描")
+    try:
+        with closing(sqlite3.connect(INJECTION_SCOPES_DB, timeout=5)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS scope_injection (
+                view TEXT NOT NULL, source TEXT NOT NULL,
+                enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+                PRIMARY KEY (view, source)
+            )""")
+            if enabled is None:
+                cursor = db.executemany("DELETE FROM scope_injection WHERE view = ? AND source = ?",
+                                        ((scope, source) for source in unique))
+            else:
+                cursor = db.executemany("""INSERT INTO scope_injection VALUES (?, ?, ?)
+                    ON CONFLICT (view, source) DO UPDATE SET enabled = excluded.enabled
+                    WHERE enabled <> excluded.enabled
+                """, ((scope, source, int(enabled)) for source in unique))
+            changed = cursor.rowcount
+            current = {source: bool(value) for source, value in db.execute(
+                "SELECT source, enabled FROM scope_injection WHERE view = ?", (scope,),
+            )}
+    except sqlite3.Error as exc:
+        raise ValueError("无法保存单独的注入设置，请检查 injection-scopes.sqlite3。") from exc
+    return {"ok": True, "changed": changed, "skipped": len(unique) - changed,
+            "scopeOverrides": {scope: current}}
+
+
+def codex_scope_command():
+    args = [sys.executable, str(HERE / "server.py"), "--codex-scope"]
+    if os.name == "nt":
+        return "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in args)
+    return shlex.join(args)
+
+
+def codex_executable():
+    configured = os.environ.get("SKILLS_CONSOLE_CODEX")
+    found = shutil.which(configured or "codex")
+    if found and (os.name != "nt" or Path(found).suffix.casefold() == ".exe"):
+        return found
+    if not configured and os.name == "nt":
+        runtimes = APPDATA / "OpenBot" / "provider-runtimes" / "codex"
+        candidates = list(runtimes.glob("win*/*/bin/codex.exe"))
+        if candidates:
+            return str(max(candidates, key=lambda path: path.stat().st_mtime))
+    raise ValueError("找不到 Codex CLI，请将其加入 PATH 或用 SKILLS_CONSOLE_CODEX 指定可执行文件")
+
+
+def codex_skill_config(executable, cwd, env):
+    """Read the merged skill settings through Codex, including trusted project settings."""
+    requests = (
+        {"id": 0, "method": "initialize",
+         "params": {"clientInfo": {"name": "skills-console", "version": VERSION}}},
+        {"method": "initialized"},
+        {"id": 1, "method": "config/read", "params": {"includeLayers": False, "cwd": str(cwd)}},
+    )
+    with subprocess.Popen([executable, "app-server"], cwd=cwd, env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          text=True, encoding="utf-8") as process:
+        timer = threading.Timer(12, process.kill)
+        timer.start()
+        try:
+            for request in requests:
+                process.stdin.write(json.dumps({"jsonrpc": "2.0", **request}) + "\n")
+            process.stdin.flush()
+            for line in process.stdout:
+                response = json.loads(line)
+                if response.get("id") == 1:
+                    config = response.get("result", {}).get("config")
+                    if isinstance(config, dict):
+                        return (config.get("skills") or {}).get("config") or []
+                    break
+        finally:
+            timer.cancel()
+            process.stdin.close()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+    raise ValueError("无法读取 Codex 的技能配置，已取消这次启动")
+
+
+def encode_codex_skill_config(entries):
+    rows = []
+    for entry in entries:
+        values = [f"{key}={json.dumps(entry[key], ensure_ascii=False)}" for key in ("name", "path") if key in entry]
+        if len(values) != 1 or type(entry.get("enabled")) is not bool:
+            raise ValueError("Codex 返回了无法保留的技能设置")
+        values.append("enabled=" + str(entry["enabled"]).lower())
+        rows.append("{" + ",".join(values) + "}")
+    return "skills.config=[" + ",".join(rows) + "]"
+
+
+def run_codex_scope(scope):
+    kind, separator, tool = scope.partition(":")
+    if not separator or tool.split(":")[0] != "codex":
+        raise ValueError("请选择管理台中的 Codex 工具、项目或会话")
+    snapshot = inventory()
+    skills = skills_for_scope(snapshot, scope)
+    if snapshot["scopeError"]:
+        raise ValueError(snapshot["scopeError"])
+    policy = snapshot["scopeOverrides"].get(scope, {})
+
+    home = tool_homes()["codex"]
+    cwd, sid = Path.cwd(), ""
+    if kind != "platform":
+        _, _, project_id, *session_ids = scope.split(":")
+        project = next((row for row in codex_projects(home, include_runtime=True) if row["id"] == project_id), None)
+        if project is None:
+            raise ValueError("找不到这个 Codex 项目")
+        if session_ids:
+            session = next((row for row in project["sessions"] if row["id"] == session_ids[0]), None)
+            if not session or not re.fullmatch(r"[a-fA-F0-9-]{36}", session.get("runtimeId", "")):
+                raise ValueError("找不到可以在 CLI 恢复的本机会话")
+            sid = session["runtimeId"]
+            if session.get("cwd"):
+                cwd = Path(session["cwd"])
+            elif project["paths"]:
+                cwd = Path(project["paths"][0])
+        elif project["paths"]:
+            cwd = Path(project["paths"][0])
+        else:
+            raise ValueError("这个项目没有可打开的本机目录")
+    if not cwd.is_dir():
+        raise ValueError("找不到该范围的工作目录")
+
+    executable = codex_executable()
+    env = {**os.environ, "CODEX_HOME": str(home)}
+    command = [executable, *(["resume", sid] if sid else []), "--cd", str(cwd)]
+    overrides = {}
+    for skill in skills:
+        source = skill["injection"]
+        if source["id"] not in policy:
+            continue
+        path = Path(source["root"], source["relativePath"])
+        if not path.is_file():
+            if policy[source["id"]]:
+                print(f"技能来源已关闭或移走，Codex 无法加载：{skill['name']}", file=sys.stderr)
+            continue
+        overrides[str(path)] = policy[source["id"]]
+    if overrides:
+        entries = codex_skill_config(executable, cwd, env)
+        command += ["--config", encode_codex_skill_config(entries + [
+            {"path": path, "enabled": enabled} for path, enabled in overrides.items()
+        ])]
+    if os.name == "nt" and len(subprocess.list2cmdline(command).encode("utf-16-le")) >= 65534:
+        raise ValueError("该范围的技能设置超过 Windows 单次命令长度，请减少单独设置的技能数")
+    return subprocess.call(command, cwd=cwd, env=env)
+
+
 def update_skill_categories(data):
     key = data.get("key")
     labels = data.get("categories")
@@ -1229,8 +1485,68 @@ def update_skill_categories(data):
             "categoryManual": labels is not None}
 
 
-def save_folders(folders):
-    write_json(FOLDERS_FILE, folders)
+def save_folders(folders, expected=None):
+    write_json(FOLDERS_FILE, folders, expected=expected)
+
+
+@dataclass(frozen=True)
+class InstallTarget:
+    id: str
+    platform: str
+    label: str
+    roots: tuple[Path, ...]
+    view: str
+    workspace: Path | None = None
+
+    def summary(self):
+        return {"id": self.id, "platform": self.platform, "label": self.label, "view": self.view,
+                "path": str(self.roots[0])}
+
+
+def install_targets(homes=None, projects=None, agents=None):
+    homes = tool_homes() if homes is None else homes
+    projects = tool_projects(homes) if projects is None else projects
+    if agents is None:
+        profiles = agent_profiles()
+        agents = [{"id": path.name, "name": profiles.get(path.name, {}).get("name") or path.name}
+                  for path in AGENTS_DIR.glob("agent-*") if path.is_dir()]
+    targets = {}
+    for agent in sorted(agents, key=lambda item: item["name"].casefold()):
+        aid, name = agent["id"], agent["name"]
+        try:
+            workspace = agent_skill_root(aid)
+        except ValueError:
+            continue
+        targets[aid] = InstallTarget(aid, "openbot", name, tuple(skill_dirs(workspace)), "agent:" + aid, workspace)
+    for platform, root in user_install_roots(homes).items():
+        view = "platform:" + platform
+        label = "用户技能 · Qwen Code" if platform == "qwen" else "用户技能"
+        targets[view] = InstallTarget(view, platform, label, (root,), view)
+        for project in projects[platform]:
+            view = f"project:{platform}:{project['id']}"
+            for value in project["paths"]:
+                directory = Path(value)
+                if not directory.is_dir():
+                    continue
+                directory = directory.resolve()
+                root = directory / PROJECT_SKILL_DIRS[platform][0] / "skills"
+                key = hashlib.sha256(os.path.normcase(directory).encode("utf-8")).hexdigest()[:16]
+                target_id = f"{view}:{key}"
+                label = project["name"]
+                if len(project["paths"]) > 1:
+                    label += f" · {directory.name}"
+                targets[target_id] = InstallTarget(target_id, platform, label, (root,), view)
+    return targets
+
+
+def selected_install_targets(value, targets):
+    if not isinstance(value, list) or any(not isinstance(key, str) or key not in targets for key in value):
+        raise ValueError("安装位置无效，请重新扫描")
+    unique = {}
+    for key in value:
+        target = targets[key]
+        unique.setdefault(target.roots, target)
+    return unique.values()
 
 
 def folder_definitions(root):
@@ -1242,11 +1558,14 @@ def folder_definitions(root):
     return definitions
 
 
-def scan_registered_folders(agents, installed):
+def scan_registered_folders(targets, installed):
     controls = {}
+    slots = {}
     for skill in installed:
         if "injection" in skill:
             controls.setdefault(os.path.normcase(skill["definition"]), skill)
+            key = (skill["scope"], os.path.normcase(skill["definition"]))
+            slots.setdefault(key, skill)
     result = []
     for folder_id, record in registered_folders().items():
         root = Path(record["path"])
@@ -1260,20 +1579,25 @@ def scan_registered_folders(agents, installed):
             if source:
                 locations[skill["relativePath"]].append(injection_location(source))
         copies = []
-        for agent in agents:
-            bindings = record["installs"].get(agent["id"], {})
-            if not bindings:
+        for target_id, bindings in record["installs"].items():
+            target = targets.get(target_id)
+            if not target:
                 continue
-            slugs = set(bindings.values())
-            items = [s for s in agent["skills"] if s["slug"] in slugs and "injection" in s
-                     and not s.get("injectionMirror") and "nativeInjection" not in s
-                     and s["relativePath"].count("/") == 1]
+            scope = target.view if target.workspace else "platform:" + target.platform
+            items = {}
+            label = target.label if target.workspace else f"{PLATFORMS[target.platform][0]} · {target.label}"
+            for relative, slug in bindings.items():
+                for root_path in target.roots:
+                    active = root_path / slug / Path(relative).name
+                    off = active.with_name(OFF_PREFIX + active.name)
+                    item = slots.get((scope, os.path.normcase(active))) or slots.get((scope, os.path.normcase(off)))
+                    if item and "nativeInjection" not in item and not item.get("bundled"):
+                        items[slug] = item
+                        if relative in locations:
+                            locations[relative].append(injection_location(item, label))
+                        break
             if items:
-                copies.append({"agentId": agent["id"], "name": agent["name"], "skills": items})
-                by_slug = {item["slug"]: item for item in items}
-                for relative, slug in bindings.items():
-                    if relative in locations and slug in by_slug:
-                        locations[relative].append(injection_location(by_slug[slug], agent["name"]))
+                copies.append({"targetId": target_id, "name": label, "skills": list(items.values())})
         for skill in skills:
             set_locations(skill, locations[skill["relativePath"]])
         result.append({"id": folder_id, "path": str(root), "name": name, "available": available,
@@ -1659,7 +1983,7 @@ def set_platform_injection(platform, root, relative, enabled, *, known_roots=Non
     if meta.max_depth is not None and len(path.parts) > meta.max_depth + 1:
         raise ValueError("技能路径不在扫描范围内")
     active = base / path
-    if platform in ("codex", "antigravity") and bundle and len(path.parts) == 2:
+    if platform in LINK_SKILL_PLATFORMS and bundle and len(path.parts) == 2:
         if active.parent.is_symlink() or (parked_links(base) / path.parts[0]).is_symlink():
             return set_link_injection(base, path.parts[0], enabled)
     if not active.is_file() and active.with_name(OFF_PREFIX + active.name).is_file():
@@ -1669,7 +1993,8 @@ def set_platform_injection(platform, root, relative, enabled, *, known_roots=Non
         if qwen_has_record(base, folder):
             _, changed = set_qwen_enabled(base, folder, enabled, preserve_active=preserve_active)
             return changed
-    if platform == "workbuddy" and not is_plugin_root(meta):
+    if (platform == "workbuddy" and not (is_plugin_root(meta) or meta.project_id
+                                         or (active.parent / FOLDER_ORIGIN).is_file())):
         name = ""
         for candidate in (active, active.with_name(OFF_PREFIX + active.name)):
             if candidate.is_file():
@@ -1728,18 +2053,86 @@ def set_injection(scope, relative, enabled, root=None, *, known_roots=None, pres
     return bool(moves)
 
 
-def folder_injection_items(folder_id, agent_id):
-    workspace = agent_skill_root(agent_id)
-    roots = skill_dirs(workspace)
-    record = registered_folders().get(str(folder_id), {})
+def clear_scope_overrides_for(sources):
+    """删掉这些注入位置在所有页保存过的开关记录。"""
+    if not sources or not INJECTION_SCOPES_DB.exists():
+        return 0
+    try:
+        with closing(sqlite3.connect(INJECTION_SCOPES_DB, timeout=5)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS scope_injection (
+                view TEXT NOT NULL, source TEXT NOT NULL,
+                enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+                PRIMARY KEY (view, source)
+            )""")
+            cursor = db.executemany("DELETE FROM scope_injection WHERE source = ?",
+                                    ((source,) for source in sorted(sources)))
+            return max(cursor.rowcount, 0)
+    except sqlite3.Error as exc:
+        raise ValueError("无法更新单独的注入设置，请检查 injection-scopes.sqlite3。") from exc
+
+
+def enable_install_slots(target, slugs):
+    """把刚安装的副本改为开启，并清掉此前按页保存的关闭记录。"""
+    slugs = sorted({slug for slug in slugs if SLUG_RE.fullmatch(slug)})
+    if not slugs:
+        return {"changed": 0, "cleared": 0, "errors": []}
+    scope = f"agent:{target.id}" if target.workspace else f"platform:{target.platform}"
+    roots = skill_dirs(Path(target.workspace)) if target.workspace else list(target.roots)
+    changed, errors = 0, []
+    for slug in slugs:
+        try:
+            if set_injection(scope, f"{slug}/SKILL.md", True, root=str(target.roots[0])):
+                changed += 1
+        except (OSError, ValueError) as exc:
+            errors.append(f"{slug}：{exc}")
+    sources = {injection_source_id({"scope": scope, "root": str(root),
+                                    "relativePath": f"{slug}/SKILL.md"})
+               for root in roots for slug in slugs}
+    cleared = 0
+    try:
+        cleared = clear_scope_overrides_for(sources)
+    except ValueError as exc:
+        errors.append(str(exc))
+    return {"changed": changed, "cleared": cleared, "errors": errors}
+
+
+def enable_results(results, targets, enabled):
+    """按安装位置汇总开启结果，挂在对应结果项上。"""
+    if enabled is not True:
+        return
+    by_target = {}
+    for item in results:
+        if item.get("ok") and item.get("slug"):
+            by_target.setdefault(item["targetId"], set()).add(item["slug"])
+    for target in targets:
+        slugs = by_target.get(target.id)
+        if not slugs:
+            continue
+        summary = enable_install_slots(target, slugs)
+        for item in results:
+            if item.get("targetId") == target.id and item.get("ok"):
+                item["enable"] = summary
+
+
+def folder_injection_items(folder_id, target_id):
+    folders = registered_folders()
+    record = folders.get(str(folder_id), {})
+    targets = install_targets()
+    target = targets.get(target_id)
+    bindings = record.get("installs", {}).get(target_id, {})
     items = []
-    for relative, slug in record.get("installs", {}).get(agent_id, {}).items():
-        path = Path(slug) / Path(relative).name
-        if any((root / path).is_file() or (root / path).with_name(OFF_PREFIX + path.name).is_file()
-               for root in roots):
-            items.append({"name": slug, "scope": f"agent:{agent_id}", "relativePath": path.as_posix()})
+    if target and bindings:
+        sources = folder_definitions(Path(record["path"]))
+        claims = folder_claims(folders, targets)
+        for relative, slug in bindings.items():
+            bundles = folder_copy_bundles(target, slug, claims, (str(folder_id), target_id, relative),
+                                          sources.get(relative))
+            if bundles:
+                items.append({"name": slug, "scope": target.view if target.workspace else f"platform:{target.platform}",
+                              "relativePath": (Path(slug) / Path(relative).name).as_posix(),
+                              "root": str(target.roots[0])})
     if not items:
-        raise ValueError("这个 agent 里没有该组技能")
+        raise ValueError("这个位置没有该组技能")
     return items
 
 
@@ -1765,7 +2158,7 @@ def injection_batch(data):
             pending.append(({}, "注入位置格式有误"))
         elif item.get("folderId") is not None:
             try:
-                folder_items = folder_injection_items(item["folderId"], str(item.get("agentId") or ""))
+                folder_items = folder_injection_items(item["folderId"], str(item.get("targetId") or item.get("agentId") or ""))
                 pending.extend((target, "") for target in folder_items)
             except (OSError, ValueError) as exc:
                 pending.append((item, str(exc)))
@@ -1801,13 +2194,31 @@ def folder_skill_slug(relative, directory, taken):
     slug = slug or "skill"
     if slug.casefold() in taken or Path(slug).is_reserved():
         suffix = hashlib.sha256(relative.encode("utf-8")).hexdigest()[:10]
-        slug = f"{slug[:53]}-{suffix}"
+        prefix = slug[:48]
+        slug = f"{prefix}-{suffix}"
+        index = 2
+        while slug.casefold() in taken:
+            slug = f"{prefix}-{suffix}-{index}"
+            index += 1
     return slug
 
 
-def install_folder_skill(md, workspace, slug, excluded, overwrite, library_id=None):
+def installed_copy_matches(source_md, folder):
+    """已存在的同名目录是否就是这份技能（含已关闭的副本）。"""
+    document = Path(folder) / "SKILL.md"
+    parked = Path(folder) / (OFF_PREFIX + "SKILL.md")
+    for candidate in (document, parked):
+        try:
+            if candidate.is_file() and candidate.read_bytes() == Path(source_md).read_bytes():
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def install_folder_skill(md, target, slug, excluded, overwrite, library_id=None, owner=None, commit=None):
     source = md.parent.resolve(strict=True)
-    destinations = [root / slug for root in skill_dirs(workspace)]
+    destinations = [root / slug for root in target.roots]
     for dest in destinations:
         check_real_path(dest)
         if dest == source or dest in source.parents or source in dest.parents:
@@ -1816,7 +2227,7 @@ def install_folder_skill(md, workspace, slug, excluded, overwrite, library_id=No
             raise ValueError("目标已存在同名技能")
 
     ignore_base = shutil.ignore_patterns(
-        *SKIP_DIRS, "*.pyc", ".DS_Store", MANAGED_OWNER, OFF_PREFIX + MANAGED_OWNER,
+        *SKIP_DIRS, "*.pyc", ".DS_Store", MANAGED_OWNER, OFF_PREFIX + MANAGED_OWNER, FOLDER_ORIGIN,
     )
 
     def ignore(directory, names):
@@ -1836,18 +2247,24 @@ def install_folder_skill(md, workspace, slug, excluded, overwrite, library_id=No
                 raise ValueError(f"技能资源包含目录链接或文件链接：{name}")
         return ignored
 
-    with tempfile.TemporaryDirectory(dir=workspace, prefix=".skills-manager-") as tmp:
+    staging_root = destinations[0].parent
+    staging_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=staging_root, prefix=".skills-manager-") as tmp:
         staging = Path(tmp)
-        primary, mirror = staging / "primary", staging / "mirror"
+        primary = staging / "primary"
         shutil.copytree(source, primary, ignore=ignore)
         active = primary / definition_name(md.name)
         if not active.is_file():
             (primary / md.name).rename(active)
         if library_id:
             write_json(primary / LIBRARY_ORIGIN, {"skillId": library_id})
-        shutil.copytree(primary, mirror)
+        if owner:
+            write_json(primary / FOLDER_ORIGIN, {"owner": list(owner)})
+        stages = [primary]
+        for index in range(1, len(destinations)):
+            stages.append(shutil.copytree(primary, staging / f"mirror-{index}"))
         moves = []
-        for index, (stage, dest) in enumerate(zip((primary, mirror), destinations)):
+        for index, (stage, dest) in enumerate(zip(stages, destinations)):
             dest.parent.mkdir(parents=True, exist_ok=True)
             if dest.exists():
                 if any(definition_name(p.name) != p.name for p in dest.iterdir()):
@@ -1856,6 +2273,109 @@ def install_folder_skill(md, workspace, slug, excluded, overwrite, library_id=No
                 moves.append((dest, staging / f"previous-{index}"))
             moves.append((stage, dest))
         rename_paths(moves)
+        if commit:
+            try:
+                commit()
+            except (OSError, ValueError):
+                rename_paths([(destination, stage) for stage, destination in reversed(moves)])
+                raise
+
+
+def folder_claims(folders, targets):
+    claims = {}
+    for folder_id, record in folders.items():
+        for target_id, bindings in record["installs"].items():
+            if target := targets.get(target_id):
+                for relative, slug in bindings.items():
+                    for root in target.roots:
+                        key = os.path.normcase(root / slug)
+                        claims.setdefault(key, set()).add((folder_id, target_id, relative))
+    return claims
+
+
+def folder_copy_bundles(target, slug, claims, owner, original):
+    if not SLUG_RE.fullmatch(slug) or slug.startswith(".") or slug.endswith("."):
+        raise ValueError("安装记录的目录名无效")
+    if target.workspace and (slug.casefold() in lock_by_folder(read_lock(target.workspace, strict=True))
+                             or (MANAGED_DIR / slug / "SKILL.md").is_file()):
+        raise ValueError("这个位置现在由 OpenBot 管理")
+    bundles = []
+    relative = owner[2]
+    for base in target.roots:
+        bundle = base / slug
+        check_real_path(bundle)
+        if claims.get(os.path.normcase(bundle), set()) - {owner}:
+            raise ValueError("这个位置也被其他导入项使用")
+        if not bundle.exists():
+            continue
+        if not bundle.is_dir():
+            raise ValueError("安装位置已被其他文件占用")
+        marker = bundle / FOLDER_ORIGIN
+        check_real_path(marker)
+        if marker.exists():
+            if read_json_object(marker).get("owner") != list(owner):
+                raise ValueError("安装归属已经变化")
+        definitions = folder_definitions(bundle)
+        name = Path(relative).name
+        current = definitions.get(name)
+        if len(definitions) != 1 or not current or (bundle / name).is_file() and (
+            bundle / (OFF_PREFIX + name)
+        ).is_file():
+            raise ValueError("安装位置的技能说明已变化")
+        if not marker.exists() and (not original or current.read_bytes() != original.read_bytes()):
+            raise ValueError("旧安装记录无法确认归属")
+        bundles.append(bundle)
+    return bundles
+
+
+def paths_overlap(path, root):
+    return path == root or path in root.parents or root in path.parents
+
+
+def remove_folder_registration(data):
+    folder_id = str(data.get("folderId") or "")
+    expected = FOLDERS_FILE.read_bytes() if FOLDERS_FILE.is_file() else None
+    folders = registered_folders()
+    record = folders.get(folder_id)
+    if not record:
+        raise ValueError("找不到这个技能文件夹，重新扫描后再试")
+    targets = install_targets()
+    claims = folder_claims(folders, targets)
+    original = folder_definitions(Path(record["path"]))
+    source_roots = {Path(item["path"]).resolve() for item in folders.values()}
+    archive_id = f"{time.time_ns()}-{folder_id}" if re.fullmatch(r"[a-f0-9]{16}", folder_id) else str(time.time_ns())
+    moves, retained, removed = [], [], 0
+    for target_id, bindings in record["installs"].items():
+        target = targets.get(target_id)
+        for relative, slug in bindings.items():
+            try:
+                if not target:
+                    raise ValueError("安装位置已不在管理台中")
+                bundles = folder_copy_bundles(target, slug, claims, (folder_id, target_id, relative),
+                                              original.get(relative))
+                planned = []
+                for bundle in bundles:
+                    if any(paths_overlap(bundle, root) for root in source_roots):
+                        raise ValueError("安装位置与已登记的源文件夹重叠")
+                    archive = bundle.parent.parent / ".skills-console-removed" / archive_id / bundle.name
+                    check_real_path(archive)
+                    planned.append((bundle, archive))
+                moves.extend(planned)
+                removed += bool(planned)
+            except (OSError, ValueError) as exc:
+                label = target.summary()["path"] if target else target_id
+                retained.append({"path": label, "slug": slug, "reason": str(exc)})
+    for _, archive in moves:
+        archive.parent.mkdir(parents=True, exist_ok=True)
+    rename_paths(moves)
+    try:
+        del folders[folder_id]
+        save_folders(folders, expected)
+    except (OSError, ValueError):
+        rename_paths([(archive, bundle) for bundle, archive in reversed(moves)])
+        raise
+    return {"ok": True, "removed": removed, "retained": retained,
+            "archives": sorted({str(archive.parent) for _, archive in moves})}
 
 
 def import_folder(data):
@@ -1871,14 +2391,11 @@ def import_folder(data):
     if selected is not None and (not isinstance(selected, str) or selected not in definitions):
         raise ValueError("这个文件夹里没有该技能，重新扫描后再试")
     to_install = {selected: definitions[selected]} if selected is not None else definitions
-    targets = data.get("targets", [])
-    if not isinstance(targets, list) or not all(isinstance(target, str) for target in targets):
-        raise ValueError("目标 agent 无效")
-    workspaces = {aid: agent_skill_root(aid) for aid in dict.fromkeys(targets)}
-    locked = {aid: lock_by_folder(read_lock(workspace, strict=True)) for aid, workspace in workspaces.items()}
+    targets = install_targets()
+    selected_targets = tuple(selected_install_targets(data.get("targets", []), targets))
     custom_slug = str(data.get("as") or "").strip()
     overwrite = data.get("overwrite") is True
-    if (custom_slug or overwrite) and (len(to_install) != 1 or not workspaces):
+    if (custom_slug or overwrite) and (len(to_install) != 1 or not selected_targets):
         raise ValueError("改名和覆盖只用于安装单个技能，请清空这两项再添加整个文件夹")
     if custom_slug and (not SLUG_RE.fullmatch(custom_slug) or custom_slug.startswith(".")
                         or custom_slug.endswith(".") or Path(custom_slug).is_reserved()):
@@ -1888,40 +2405,58 @@ def import_folder(data):
     folders = registered_folders()
     record = folders.setdefault(folder_id, {"path": str(root), "installs": {}})
     save_folders(folders)
+    claims = folder_claims(folders, targets)
+    source_roots = {Path(item["path"]).resolve() for item in folders.values()}
     results = []
     excluded = {md.parent.resolve() for md in definitions.values()}
-    for aid, workspace in workspaces.items():
-        bindings = record["installs"].setdefault(aid, {})
-        taken = {slug.casefold() for slug in bindings.values()}
+    for target in selected_targets:
+        bindings = record["installs"].setdefault(target.id, {})
+        locked = lock_by_folder(read_lock(target.workspace, strict=True)) if target.workspace else {}
+        taken = set(locked) | {slug.casefold() for slug in bindings.values()}
+        for base in target.roots:
+            if base.is_dir():
+                taken.update(path.name.casefold() for path in base.iterdir())
         for relative, md in to_install.items():
             existing = bindings.get(relative)
-            slug = custom_slug or existing or folder_skill_slug(relative, md.parent, taken)
+            default = md.parent.name.casefold()
+            allow_default = overwrite and not any(
+                claims.get(os.path.normcase(base / md.parent.name)) for base in target.roots
+            )
+            slug = custom_slug or existing or folder_skill_slug(relative, md.parent,
+                                                               taken - {default} if allow_default else taken)
             taken.add(slug.casefold())
-            item = {"agentId": aid, "slug": slug, "relativePath": relative}
+            item = {"targetId": target.id, "slug": slug, "relativePath": relative}
+            if target.workspace:
+                item["agentId"] = target.id
             try:
-                if slug.casefold() in locked[aid] or (MANAGED_DIR / slug / "SKILL.md").is_file():
+                if slug.casefold() in locked or (target.workspace and (MANAGED_DIR / slug / "SKILL.md").is_file()):
                     raise ValueError("目标同名技能由 OpenBot 设置管理")
-                dests = [skill_root / slug for skill_root in skill_dirs(workspace)]
-                if existing == slug and not overwrite and all(
-                    (dest / definition_name(md.name)).is_file()
-                    or (dest / (OFF_PREFIX + definition_name(md.name))).is_file() for dest in dests
-                ):
+                if existing and existing != slug:
+                    raise ValueError("已安装到此位置，请保留原目录名")
+                owner = (folder_id, target.id, relative)
+                if any(claims.get(os.path.normcase(base / slug), set()) - {owner} for base in target.roots):
+                    raise ValueError("这个位置由另一条文件夹记录管理")
+                if any(paths_overlap(base / slug, source) for base in target.roots for source in source_roots):
+                    raise ValueError("安装位置与已登记的源文件夹重叠")
+                bundles = folder_copy_bundles(target, slug, claims, owner, md) if existing else []
+                if bundles and len(bundles) == len(target.roots) and not overwrite:
                     item.update(ok=True, skipped=True)
                 else:
-                    install_folder_skill(md, workspace, slug, excluded, overwrite)
-                    if overwrite:
-                        for other in folders.values():
-                            older = other["installs"].get(aid, {})
-                            for previous, installed_slug in list(older.items()):
-                                if installed_slug.casefold() == slug.casefold():
-                                    del older[previous]
                     bindings[relative] = slug
+                    try:
+                        install_folder_skill(md, target, slug, excluded, overwrite, owner=owner,
+                                             commit=lambda: save_folders(folders))
+                    except (OSError, ValueError):
+                        if not existing:
+                            del bindings[relative]
+                        raise
+                    for base in target.roots:
+                        claims.setdefault(os.path.normcase(base / slug), set()).add(owner)
                     item["ok"] = True
             except (OSError, ValueError) as exc:
                 item.update(ok=False, error=str(exc))
             results.append(item)
-    if workspaces:
-        save_folders(folders)
+    enable_results(results, selected_targets, data.get("enable"))
     return {"ok": True, "folderId": folder_id, "count": len(definitions), "results": results}
 
 
@@ -2146,6 +2681,7 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/inventory":
             with MUTATIONS:
                 payload = inventory()
+                self.server.scope_catalog = payload
             return self._send(200, payload)
         if parsed.path == "/api/health":
             return self._send(200, {"ok": True, "pid": os.getpid(), "version": VERSION})
@@ -2164,12 +2700,16 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/remove": self.api_remove,
                 "/api/create": self.api_create,
                 "/api/folders": import_folder,
+                "/api/folders/remove": remove_folder_registration,
                 "/api/injection": self.api_injection,
+                "/api/scope-injection": self.api_scope_injection,
                 "/api/category": update_skill_categories,
                 "/api/injection-batch": injection_batch,
             }.get(parsed.path)
             if write_api:
                 with MUTATIONS:
+                    if parsed.path not in ("/api/scope-injection", "/api/category"):
+                        self.server.scope_catalog = None
                     result = write_api(data)
                 return self._send(200, result)
             if parsed.path == "/api/open":
@@ -2186,6 +2726,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
         return self._send(404, {"error": "not found"})
 
+    def api_scope_injection(self, data):
+        if self.server.scope_catalog is None:
+            self.server.scope_catalog = inventory()
+        return update_scope_injection(data, self.server.scope_catalog)
+
     def api_injection(self, data):
         enabled = data.get("enabled")
         if not isinstance(enabled, bool):
@@ -2195,7 +2740,7 @@ class Handler(BaseHTTPRequestHandler):
             changed = apply_injection_item(data, enabled)
             return {"ok": True, "changed": int(changed)}
 
-        items = folder_injection_items(folder_id, str(data.get("agentId") or ""))
+        items = folder_injection_items(folder_id, str(data.get("targetId") or data.get("agentId") or ""))
         changed = 0
         errors = []
         for item in items:
@@ -2210,12 +2755,10 @@ class Handler(BaseHTTPRequestHandler):
         scope = str(source.get("scope") or "")
         slug = str(source.get("slug") or "")
         dest_slug = str(data.get("as") or slug).strip()
-        targets = data.get("targets")
-        if not isinstance(targets, list) or not all(isinstance(aid, str) for aid in targets):
-            raise ValueError("目标 agent 无效")
+        target_ids = data.get("targets")
         overwrite = data.get("overwrite") is True
-        if not targets:
-            return {"ok": False, "error": "没选目标 agent"}
+        if not target_ids:
+            return {"ok": False, "error": "请选择目标位置"}
         if scope.startswith("folder:"):
             record = registered_folders().get(scope.split(":", 1)[1])
             if not record or not isinstance(source.get("relativePath"), str):
@@ -2233,22 +2776,38 @@ class Handler(BaseHTTPRequestHandler):
         if not definition:
             return {"ok": False, "error": "找不到源技能的 SKILL.md"}
         library_id = scope.split(":", 1)[1] if scope.startswith("store:") else None
+        targets = install_targets()
+        selected = selected_install_targets(target_ids, targets)
+        claims = folder_claims(registered_folders(), targets) if overwrite else {}
         results = []
-        for aid in dict.fromkeys(targets):
+        for target in selected:
+            item = {"targetId": target.id, "slug": dest_slug}
+            if target.workspace:
+                item["agentId"] = target.id
             try:
-                workspace = agent_skill_root(aid)
-                if dest_slug.casefold() in lock_by_folder(read_lock(workspace, strict=True)):
+                if any(claims.get(os.path.normcase(root / dest_slug)) for root in target.roots):
+                    raise ValueError("这个位置由另一条文件夹记录管理")
+                if target.workspace and dest_slug.casefold() in lock_by_folder(read_lock(target.workspace, strict=True)):
                     raise ValueError("目标同名技能由 OpenBot 设置管理")
                 slot = Path(dest_slug) / "SKILL.md"
-                if (MANAGED_DIR / slot).is_file():
+                if target.workspace and (MANAGED_DIR / slot).is_file():
                     if scope != "managed" or dest_slug.casefold() != slug.casefold():
                         raise ValueError("这个目录名用于 OpenBot 内置技能")
-                    set_managed_injection(workspace, slot, True)
+                    set_managed_injection(target.workspace, slot, True)
                 else:
-                    install_folder_skill(definition, workspace, dest_slug, set(), overwrite, library_id)
-                results.append({"agentId": aid, "ok": True})
+                    existing = [root / dest_slug for root in target.roots if (root / dest_slug).exists()]
+                    if existing and not overwrite:
+                        if not (data.get("enable") is True and all(
+                                installed_copy_matches(definition, folder) for folder in existing)):
+                            raise ValueError("目标已存在同名技能，勾选「覆盖同名」可替换")
+                        item["skipped"] = True
+                    else:
+                        install_folder_skill(definition, target, dest_slug, set(), overwrite, library_id)
+                item["ok"] = True
             except (OSError, ValueError) as exc:
-                results.append({"agentId": aid, "ok": False, "error": str(exc)})
+                item.update(ok=False, error=str(exc))
+            results.append(item)
+        enable_results(results, selected, data.get("enable"))
         return {"ok": all(r["ok"] for r in results), "results": results}
 
     def api_install_path(self, data):
@@ -2295,6 +2854,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class SkillsHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
+    scope_catalog = None
 
     def server_bind(self):
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -2317,7 +2877,13 @@ def main():
     parser.add_argument("--no-browser", action="store_true",
                         default=env_flag("SKILLS_CONSOLE_NO_BROWSER"))
     parser.add_argument("--version", action="version", version=f"skills-console {VERSION}")
+    parser.add_argument("--codex-scope", metavar="VIEW", help="use one scope's skill settings in Codex CLI")
     args = parser.parse_args()
+    if args.codex_scope:
+        try:
+            return run_codex_scope(args.codex_scope)
+        except (OSError, ValueError) as exc:
+            parser.exit(1, f"{exc}\n")
 
     url = f"http://127.0.0.1:{args.port}/"
     try:

@@ -2,6 +2,25 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.3.0] - 2026-12-01
+
+### 新增
+
+- 工具、助手、项目和会话各自保存注入开关，互不影响；工具自己的技能、助手自有技能、项目内技能直接修改来源，只作用于该范围。
+- 会话页可保存该会话的单独设置；Codex 通过 `--codex-scope` 启动或恢复命令应用会话、项目和工具设置。
+- 批量开关区分「直接改来源」和「仅记录」，分别提交并汇总结果。
+- 继承或共享的技能在页内标「仅记录」，悬停说明客户端限制；可一键恢复来源默认。
+- Qoder CN：扫描用户技能和项目 `.qoder/skills`，支持链接式安装、链接开关和项目会话。
+- 文件夹可移除登记：侧栏「✕」或文件夹页按钮，只撤销登记和它装出去的副本，源文件夹与其他登记不动；副本移到 `.skills-console-removed/`，归属不明则保留原处并报原因。
+- 导入安装位置按工具、「用户技能 / 助手 / 项目」分组，与左侧导航一致，同名项目附路径区分。
+- 「安装并开启」成为默认动作：安装会恢复该位置之前关掉的副本，并清掉这些注入位置在各级页面的关闭记录；内容相同的已有副本改为直接开启，不重复复制。
+
+### 变更
+
+- 项目页不再把工具级/共享技能的开关误当成项目专属开关。
+- 导航和页面提示改为说明每页实际作用范围。
+- 导航里同名项目附最短唯一路径，避免两个同名条目分不清。
+
 ## [1.2.0] - 2026-12-01
 
 ### 新增
@@ -45,5 +64,6 @@
 - 写接口统一校验 `Host`、`Origin` 和 JSON Content-Type。
 
 [1.2.0]: https://github.com/fanuuyh/skills-console/releases/tag/v1.2.0
+[1.3.0]: https://github.com/fanuuyh/skills-console/releases/tag/v1.3.0
 [1.1.0]: https://github.com/fanuuyh/skills-console/releases/tag/v1.1.0
 [1.0.0]: https://github.com/fanuuyh/skills-console/releases/tag/v1.0.0
