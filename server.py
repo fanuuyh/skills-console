@@ -25,7 +25,6 @@ import shlex
 import shutil
 import socket
 import sqlite3
-from stat import S_ISREG
 import subprocess
 import sys
 import tempfile
@@ -52,7 +51,7 @@ from project_sessions import (
     workbuddy_projects,
 )
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 HERE = Path(__file__).resolve().parent
 HOME = Path(os.path.expanduser("~"))
 
@@ -79,6 +78,8 @@ MANAGED_BLOCK = ".skills-manager-disabled"
 LIBRARY_ORIGIN = ".skills-manager-library.json"
 FOLDER_ORIGIN = ".skills-manager-folder.json"
 MUTATIONS = threading.RLock()
+INVENTORY_TTL = 15.0
+INVENTORY_CACHE = {"data": None, "time": 0.0}
 
 SKIP_DIRS = {"__pycache__", ".git", ".github", ".idea", ".vscode", "node_modules", ".pytest_cache"}
 SLUG_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -214,17 +215,26 @@ def first_paragraph(body: str) -> str:
 def count_tree(root: Path):
     files = size = 0
     newest = 0
-    for directory, children, names in os.walk(root):
-        children[:] = [name for name in children if name.casefold() not in SKIP_DIRS]
-        for name in names:
-            try:
-                details = (Path(directory) / name).stat()
-            except OSError:
-                continue
-            if S_ISREG(details.st_mode):
-                files += 1
-                size += details.st_size
-                newest = max(newest, details.st_mtime)
+    pending = [str(root)]
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if entry.name.casefold() not in SKIP_DIRS:
+                                pending.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            details = entry.stat(follow_symlinks=False)
+                            files += 1
+                            size += details.st_size
+                            if details.st_mtime > newest:
+                                newest = details.st_mtime
+                    except OSError:
+                        continue
+        except OSError:
+            continue
     return files, size, newest
 
 
@@ -2680,7 +2690,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "请从本机管理台页面操作"})
         if parsed.path == "/api/inventory":
             with MUTATIONS:
-                payload = inventory()
+                fresh = parsed.query == "fresh=1"
+                cached = INVENTORY_CACHE["data"]
+                if cached is None or fresh or time.monotonic() - INVENTORY_CACHE["time"] >= INVENTORY_TTL:
+                    payload = inventory()
+                    INVENTORY_CACHE.update(data=payload, time=time.monotonic())
+                else:
+                    payload = cached
                 self.server.scope_catalog = payload
             return self._send(200, payload)
         if parsed.path == "/api/health":
@@ -2710,6 +2726,7 @@ class Handler(BaseHTTPRequestHandler):
                 with MUTATIONS:
                     if parsed.path not in ("/api/scope-injection", "/api/category"):
                         self.server.scope_catalog = None
+                        INVENTORY_CACHE["data"] = None
                     result = write_api(data)
                 return self._send(200, result)
             if parsed.path == "/api/open":
