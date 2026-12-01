@@ -51,6 +51,12 @@
   .nav-branch .navitem{padding:5px 8px}
   .nav-branch .navitem .dot{width:5px;height:5px}
   .nav-branch .nav-empty{padding:4px 8px;color:var(--dim);font-size:12px}
+  .navrow{display:flex;align-items:center;gap:2px;border-radius:8px}
+  .navrow .navitem{flex:1;min-width:0}
+  .navrow .navremove{flex:none;border:0;background:transparent;color:var(--dim);font-size:13px;
+    line-height:1;padding:5px 7px;border-radius:7px;opacity:.5}
+  .navrow:hover .navremove,.navrow:focus-within .navremove{opacity:1}
+  .navrow .navremove:hover,.navrow .navremove:focus-visible{background:#2a1c22;color:#ff8a9b}
   main{flex:1;padding:16px 20px 60px;min-width:0}
   .stats{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
   .stat{background:var(--panel);border:1px solid var(--line);border-radius:11px;
@@ -132,6 +138,13 @@
   .targets label{display:flex;gap:7px;align-items:center;background:#0f141c;border:1px solid var(--line);
     padding:6px 9px;border-radius:8px;font-size:12.5px;cursor:pointer}
   .targets label:hover{border-color:#38465c}
+  .target-group{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:6px;min-width:0;
+    margin:0;padding:5px;border:1px solid var(--line);border-radius:8px}
+  .target-group legend{color:var(--dim);padding:0 5px}
+  .target-group label{overflow-wrap:anywhere}
+  .target-kind{grid-column:1/-1;color:var(--dim);font-size:11.5px;margin:4px 0 0}
+  .target-summary{grid-column:1/-1;color:var(--dim);font-size:11.5px}
+  .target-path{display:block;color:var(--dim);font-size:11px;overflow-wrap:anywhere}
   .modal .row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;align-items:center}
   .modal .row .left{margin-right:auto;color:var(--dim);font-size:12px}
   .modal details{margin-top:12px;color:var(--dim);font-size:12.5px}
@@ -179,7 +192,7 @@
     <section class="filter-panel" id="skillFilters" aria-label="筛选与批量开关" hidden>
       <div class="category-chips" id="categoryFilters" role="group" aria-label="技能分类"></div>
       <div class="filter-actions">
-        <label for="injectionFilter">注入状态</label>
+        <label for="injectionFilter" id="injectionFilterLabel">注入状态</label>
         <select id="injectionFilter">
           <option value="all">全部</option>
           <option value="on">已开启</option>
@@ -204,7 +217,7 @@
 
 <div class="overlay" id="ovInstall">
   <div class="modal">
-    <h2 id="instTitle">装到哪些 agent</h2>
+    <h2 id="instTitle">选择安装位置</h2>
     <p class="sub" id="instSub"></p>
     <label class="f">目标目录名（就是技能文件夹名字）</label>
     <input type="text" id="instAs" placeholder="my-skill">
@@ -241,10 +254,10 @@
 <div class="overlay" id="ovFromPath">
   <form class="modal" id="fpForm">
     <h2>添加技能文件夹</h2>
-    <p class="sub">自动识别文件夹及子目录中的 SKILL.md，并按文件夹分组显示。勾选 agent 可同时安装。</p>
+    <p class="sub">递归识别 SKILL.md。勾选工具的用户技能、助手或项目可同时安装。</p>
     <label class="f" for="fpPath">本机文件夹路径</label>
     <input type="text" id="fpPath" placeholder="D:\skills\my-collection" required>
-    <label class="f">同时装到 agent（可选）</label>
+    <label class="f">同时安装到（可选）</label>
     <div class="targets" id="fpTargets"></div>
     <details id="fpOptions">
       <summary>单个技能的安装选项</summary>
@@ -257,6 +270,18 @@
       <button class="primary" id="fpGo" type="submit">添加文件夹</button>
     </div>
   </form>
+</div>
+
+<div class="overlay" id="ovFolderRemove">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="folderRemoveTitle">
+    <h2 id="folderRemoveTitle">移除管理与注入</h2>
+    <p class="sub" id="folderRemoveInfo"></p>
+    <div id="folderRemoveDetails"></div>
+    <div class="row">
+      <button type="button" id="folderRemoveClose" onclick="closeModals()">取消</button>
+      <button type="button" class="danger" id="folderRemoveGo">移除管理与注入</button>
+    </div>
+  </div>
 </div>
 
 <div class="overlay" id="ovCategory">
@@ -290,7 +315,7 @@
 <script>
 const state = {
   data:null, view:'overview', q:'', categories:new Set(), status:'all', dedupe:true,
-  visibleSkills:[], folderAgent:'', changingInjection:false, openSources:new Set(), expandedNav:new Set(),
+  visibleSkills:[], folderTarget:'', changingInjection:false, openSources:new Set(), expandedNav:new Set(),
 };
 
 const el = (id) => document.getElementById(id);
@@ -322,6 +347,13 @@ function platformCopies(id){
   return skills.map(skill => ({...skill, platform:platform.label, aliases:platform.aliases}));
 }
 
+function toolCopies(platform){
+  return (platform.id === 'openbot'
+    ? [...platform.skills, ...state.data.globals.flatMap(item => item.skills)]
+    : platform.skills.filter(skill => !skill.projectIds.length)
+  ).map(skill => ({...skill, platform:platform.label, aliases:platform.aliases}));
+}
+
 function groupCopies(platform, group){
   if (platform.id === 'openbot') {
     const shared = state.data.globals.flatMap(item => item.skills);
@@ -331,6 +363,34 @@ function groupCopies(platform, group){
   return platformCopies(platform.id).filter(skill => {
     const ids = skill.projectIds || [];
     return !ids.length || ids.includes(group.id);
+  });
+}
+
+function ownedInView(skill, context){
+  const {platform, group, session} = context;
+  const source = skill.injection;
+  if (!platform || !source || session) return false;
+  const ids = skill.projectIds || [];
+  if (!group) return source.scope === 'platform:'+platform.id && !source.shared && !ids.length;
+  if (platform.id === 'openbot') return source.scope === 'agent:'+group.id && !source.shared;
+  return ids.length === 1 && ids[0] === group.id && !source.shared;
+}
+
+function scopedCopies(list, view, context){
+  const {platform, group, session} = context;
+  const overrides = state.data.scopeOverrides?.[view] || {};
+  const enforced = platform?.id === 'codex';
+  return list.map(skill => {
+    const source = skill.injection;
+    if (!source?.id) return {...skill, injection:null, locations:[]};
+    if (ownedInView(skill, context)) {
+      const scopeKind = session ? 'session' : group ? (platform.id === 'openbot' ? 'agent' : 'project') : 'tool';
+      return {...skill, injection:{...source, scopeView:true, scopeKind}, locations:[]};
+    }
+    const configured = Object.hasOwn(overrides, source.id);
+    const injection = {...source, view, configured, policyEnforced:enforced,
+      sourceEnabled:source.enabled, enabled:configured ? overrides[source.id] : source.enabled};
+    return {...skill, injection, locations:[]};
   });
 }
 
@@ -414,6 +474,11 @@ function injectionLocations(skill){
   return primary.concat((skill.locations || []).filter(location => location.injection));
 }
 
+function scopeLocations(skill){
+  return [...new Map(injectionLocations(skill).filter(({injection}) => injection.view)
+    .map(({injection}) => [injection.id, injection])).values()];
+}
+
 function skillStatus(skill){
   const locations = injectionLocations(skill);
   if (!locations.length) return 'none';
@@ -439,6 +504,7 @@ function renderFilters(list){
     if (matchesCategory) result.push(skill);
   }
   el('skillFilters').hidden = false;
+  el('injectionFilterLabel').textContent = viewContext().platform ? '本页注入设置' : '来源注入状态';
   el('categoryFilters').innerHTML = categoryNames.map(name =>
     `<button type="button" data-category="${esc(name)}" aria-pressed="${selected.has(name)}">${esc(name)} <span>${categoryCounts[name]}</span></button>`
   ).join('');
@@ -479,29 +545,36 @@ function renderNav(){
   for (const platform of d.platforms) {
     const toolView = 'platform:'+platform.id;
     const toolExpanded = state.expandedNav.has(toolView);
-    rows.push(navItem(toolView, platform.label, platform.count, {expanded:toolExpanded}));
+    const toolCount = platform.id === 'openbot' ? platform.skills.length + sharedSkillCount() : inheritedSkillCount(platform.id);
+    rows.push(navItem(toolView, platform.label, toolCount, {expanded:toolExpanded}));
     if (!toolExpanded) continue;
     const isOpenBot = platform.id === 'openbot';
     const groups = isOpenBot ? d.agents : (platform.projects || []);
+    const duplicateNames = {};
+    for (const group of groups) duplicateNames[group.name] = (duplicateNames[group.name] || 0) + 1;
+    const navHints = isOpenBot ? new Map() : uniqueSuffixes(groups
+      .filter(group => duplicateNames[group.name] > 1)
+      .map(group => ({key: group.id, path: group.paths?.[0] || ''})));
     const skillCounts = isOpenBot ? null : projectSkillCounts(platform);
     const toolWide = isOpenBot ? sharedSkillCount() : inheritedSkillCount(platform.id);
     rows.push('<div class="nav-branch"><div class="group">' + (isOpenBot ? '助手' : '项目') + '</div>');
     if (!groups.length) rows.push('<div class="nav-empty">暂无本地' + (isOpenBot ? '助手' : '项目') + '</div>');
     for (const group of groups){
-      const label = group.name + (isOpenBot && group.title ? ' · ' + group.title : '');
+      const label = group.name + (isOpenBot && group.title ? ' · ' + group.title : '')
+        + (navHints.has(group.id) ? ' · ' + navHints.get(group.id) : '');
       const sessions = group.sessions || [];
       const ownCount = isOpenBot ? (group.skills || []).length : (skillCounts.get(group.id) || 0);
       const skillCount = ownCount + toolWide;
       const groupView = branchView(platform.id, group);
       const groupExpanded = state.expandedNav.has(groupView);
       rows.push(navItem(groupView, label, skillCount,
-        {expanded:groupExpanded, detail: `${skillCount} 个技能生效 · ${sessions.length} 个会话`}));
+        {expanded:groupExpanded, detail: `${skillCount} 条技能来源 · ${sessions.length} 个会话`}));
       if (!groupExpanded) continue;
       rows.push('<div class="nav-branch"><div class="group">会话 · ' + sessions.length + '</div>');
       if (!sessions.length) rows.push('<div class="nav-empty">暂无本地会话</div>');
       for (const session of sessions){
         const title = session.title || '未命名会话';
-        const detail = [sessionDate(session), skillCount + ' 个技能生效'].filter(Boolean).join(' · ');
+        const detail = [sessionDate(session), skillCount + ' 条技能来源'].filter(Boolean).join(' · ');
         rows.push(navItem('session:'+platform.id+':'+group.id+':'+session.id, title, null, {detail}));
       }
       rows.push('</div>');
@@ -511,7 +584,10 @@ function renderNav(){
   if (d.folders?.length || d.folderError) {
     rows.push('<div class="group">技能文件夹</div>');
     for (const folder of d.folders || []) {
-      rows.push(navItem('folder:'+folder.id, folder.name, folder.skills.length));
+      const folderKey = 'folder:'+folder.id;
+      rows.push(`<div class="navrow">${navItem(folderKey, folder.name, folder.skills.length, {detail:folder.path})}
+        <button class="navremove" data-folder-remove="${esc(folder.id)}"
+          title="移除管理与注入（不删除本地文件）" aria-label="移除 ${esc(folder.name)} 的管理与注入">✕</button></div>`);
     }
     if (d.folderError) rows.push('<div class="group">' + esc(d.folderError) + '</div>');
   }
@@ -543,15 +619,16 @@ function crumb(view, name){
 }
 
 function renderFolderActions(folder, copy){
-  const options = folder.copies.map(a => `<option value="${esc(a.agentId)}"${a === copy ? ' selected' : ''}>${esc(a.name)}（${a.skills.length} 项）</option>`);
+  const options = folder.copies.map(a => `<option value="${esc(a.targetId)}"${a === copy ? ' selected' : ''}>${esc(a.name)}（${a.skills.length} 项）</option>`);
   const enabled = copy?.skills.filter(s => s.injection.enabled === true).length || 0;
   const inactive = copy?.skills.filter(s => s.injection.enabled === false).length || 0;
-  return `<select id="folderAgent" aria-label="查看文件夹中的技能">
+  return `<select id="folderTarget" aria-label="查看文件夹中的技能">
       <option value="">文件夹全部技能（${folder.skills.length} 项）</option>${options.join('')}
     </select>
     ${folder.available ? '<button data-folder-action="install">装到…</button><button data-folder-action="open">打开源文件夹</button>' : ''}
     ${copy ? `<button data-folder-action="enable" ${enabled === copy.skills.length ? 'disabled' : ''}>整组开启</button>
-      <button data-folder-action="disable" ${inactive === copy.skills.length ? 'disabled' : ''}>整组关闭</button>` : ''}`;
+      <button data-folder-action="disable" ${inactive === copy.skills.length ? 'disabled' : ''}>整组关闭</button>` : ''}
+    <button class="danger" data-folder-action="remove">移除管理与注入</button>`;
 }
 
 function render(){
@@ -577,7 +654,7 @@ function render(){
 
   let list = [], pathInfo = '', titleNote = '';
   const folder = d.folders?.find(item => 'folder:'+item.id === state.view);
-  const folderCopy = folder?.copies.find(a => a.agentId === state.folderAgent);
+  const folderCopy = folder?.copies.find(a => a.targetId === state.folderTarget);
   const catalog = state.view === 'store' || state.view === 'managed' || Boolean(folder && !folderCopy);
   const groupedView = state.view === 'overview' || /^(platform|agent|project|session):/.test(state.view);
 
@@ -595,7 +672,7 @@ function render(){
     list = groupCopies(platform, group);
     const parent = branchView(platform.id, group);
     pathInfo = crumb('platform:'+platform.id, platform.label) + ' › ' + crumb(parent, group.name)
-      + ' › <b>会话</b> ｜ 此会话生效的技能';
+      + ' › <b>会话技能</b>';
     titleNote = platform.id === 'openbot' ? 'agent' : '';
   } else if (folder){
     list = folderCopy ? folderCopy.skills : folder.skills;
@@ -606,7 +683,7 @@ function render(){
     pathInfo = '<b>全部技能</b> ｜ ' + d.platforms.map(p => esc(p.label)).join(' · ');
   } else if (state.view.startsWith('platform:')){
     if (platform) {
-      list = platformCopies(platform.id);
+      list = toolCopies(platform);
       pathInfo = '<b>' + esc(platform.label) + '</b>';
     }
   } else if (state.view === 'store'){
@@ -630,6 +707,7 @@ function render(){
     pathInfo = crumb('platform:'+platform.id, platform.label) + `<b>› ${esc(group.name)}</b>` + paths;
   }
 
+  if (platform) list = scopedCopies(list, state.view, context);
   el('pathbar').innerHTML = pathInfo;
   const tools = el('tools');
   tools.style.display = groupedView ? 'flex' : 'none';
@@ -642,22 +720,30 @@ function render(){
   const hint = el('viewHint');
   hint.hidden = true;
   hint.innerHTML = '';
-  if (session && group && platform){
-    const parent = branchView(platform.id, group);
+  if (platform){
+    const kind = session ? '会话' : group ? (platform.id === 'openbot' ? '助手' : '项目') : '工具';
+    const label = session ? (session.title || '未命名会话') : group?.name || platform.label;
     hint.hidden = false;
-    hint.innerHTML = `此会话继承${platform.id === 'openbot' ? '该助手' : '该项目'}的技能，生效 ${originCount} 条来源；开关会影响所有使用该技能的${platform.id === 'openbot' ? '助手' : '项目'}。`
-      + crumb(parent, '查看' + (platform.id === 'openbot' ? '助手' : '项目') + '技能');
-  } else if (state.view.startsWith('agent:') && group && platform){
-    const own = (group.skills || []).length;
+    const runtime = platform.id === 'codex'
+      ? (session ? '「随命令生效」的开关用下方恢复命令应用；直接启动 Codex 不会应用。'
+        : '「随命令生效」的开关用下方命令启动时应用；其他技能直接修改本' + (group ? '项目' : '工具') + '来源。')
+      : session ? '会话没有自己的技能文件；「仅记录」的开关不会改变客户端加载。'
+      : group ? (platform.id === 'openbot'
+        ? '助手自有技能直接开关；共享技能标「仅记录」，客户端不支持按助手关闭。'
+        : '项目内技能直接开关；工具级和共享技能标「仅记录」，客户端不支持按项目关闭。')
+      : '工具自己的技能直接开关；共享来源标「仅记录」，不会影响客户端加载。';
+    hint.textContent = d.scopeError || `本页只作用于当前${kind}「${label}」。${runtime}`;
+    if (platform.id === 'codex' && !d.scopeError && d.codexScopeCommand){
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'crumb';
+      copy.dataset.codexCommand = d.codexScopeCommand + ' ' + state.view;
+      copy.textContent = session ? '复制 Codex 恢复命令' : '复制 Codex 启动命令';
+      hint.append(' ', copy);
+    }
+  } else if (state.view === 'overview' || state.view.startsWith('global:')){
     hint.hidden = false;
-    hint.innerHTML = `本页列出在该助手生效的技能：${own} 条自有 + ${sharedSkillCount()} 条共享/全局，共 ${originCount} 条来源。`
-      + crumb('platform:openbot', '查看 OpenBot 全部');
-  } else if (state.view.startsWith('project:') && group && platform){
-    const own = projectSkillCounts(platform).get(group.id) || 0;
-    const toolWide = inheritedSkillCount(platform.id);
-    hint.hidden = false;
-    hint.innerHTML = `本页列出在该项目生效的技能：${own} 条项目内 + ${toolWide} 条工具级，共 ${originCount} 条来源；工具级开关会影响所有项目。`
-      + crumb('platform:'+platform.id, '查看 '+platform.label+' 全部');
+    hint.textContent = '此页修改技能来源。修改共享来源会影响使用它的工具、助手、项目和会话。';
   }
   list = renderFilters(list);
   state.visibleSkills = list;
@@ -672,6 +758,11 @@ function render(){
 
 function injectionStatus(injection){
   const enabled = injection.enabled;
+  if (injection.view){
+    const current = enabled === null ? '部分开启' : enabled ? '开启' : '关闭';
+    const prefix = injection.configured ? (injection.policyEnforced ? '随命令' : '仅记录') : '来源默认';
+    return prefix + ' · ' + current;
+  }
   if (enabled === null) return '部分开启';
   if (injection.mode === 'pending') return '默认开启 · 待同步';
   if (injection.mode === 'name-only') return '仅名字可见';
@@ -691,7 +782,17 @@ function injectionButton(injection, label, index){
     qwen: '改千问技能记录，重启千问后生效',
     managed: '切换此 agent 的内置技能副本，新会话加载最新状态',
   };
-  const title = injection.mode === 'name-only' ? '只把技能名字给模型，正文按需加载'
+  const title = injection.view
+    ? (injection.policyEnforced
+      ? '保存此页设置；用本页的启动或恢复命令运行 Codex 时应用。来源'
+      : '保存此页记录；此客户端不支持按这个范围单独关闭。加载仍按来源，来源') +
+      (injection.sourceEnabled === null ? '部分开启' : injection.sourceEnabled ? '已开启' : '已关闭')
+    : injection.scopeView ? (injection.scopeKind === 'project'
+      ? '只修改这个项目自己的技能来源；其他项目、助手和会话不受影响'
+      : injection.scopeKind === 'agent'
+      ? '只修改这个助手自己的技能来源；其他助手、项目和会话不受影响'
+      : '只修改这个工具自己的技能来源；共享给其他工具的来源不会在这里直接改')
+    : injection.mode === 'name-only' ? '只把技能名字给模型，正文按需加载'
     : injection.mode === 'user-invocable-only' ? '隐藏自动注入，仅手动调用'
     : injection.shared || injection.scope.startsWith('global:') ? '更改共享技能，影响使用该文件的工具和助手'
     : hints[injection.mechanism] || '切换该来源的技能注入';
@@ -700,6 +801,7 @@ function injectionButton(injection, label, index){
 }
 
 function injectionKey(injection){
+  if (injection.view) return injection.view + '|' + injection.id;
   return injection.scope + '|' + (injection.root || '') + '|' + injection.relativePath.toLowerCase();
 }
 
@@ -747,21 +849,33 @@ function card(s, mode, index, catalog){
   const notInstalled = canLink && !links.length;
   const installBtn = canInstall(s)
     ? `<button data-action="install"${notInstalled ? ' class="primary"' : ''}>${notInstalled ? '安装并开启…' : '装到…'}</button>` : '';
-  const removeBtn = !s.readOnly && (s.scope.startsWith('agent:') || s.scope.startsWith('global:'))
+  const scoped = scopeLocations(s);
+  const primary = scoped[0];
+  const configured = scoped.some(location => location.configured);
+  const values = new Set(scoped.map(location => location.enabled));
+  const sourceValues = new Set(scoped.map(location => location.sourceEnabled));
+  const scopedControl = primary && {...primary, configured,
+    enabled:values.size === 1 ? primary.enabled : null,
+    sourceEnabled:sourceValues.size === 1 ? primary.sourceEnabled : null};
+  const removeBtn = !primary && !s.readOnly && (s.scope.startsWith('agent:') || s.scope.startsWith('global:'))
     ? '<button class="danger" data-action="remove">移除</button>' : '';
-  const injectionBtn = s.injection ? injectionButton(s.injection, `${s.name} · ${scope}`)
+  const injectionBtn = scopedControl ? injectionButton(scopedControl, s.name)
+    : s.injection ? injectionButton(s.injection, `${s.name} · ${scope}`)
     : single ? injectionButton(single.injection, `${s.name} · ${single.label}`, s.locations.indexOf(single)) : '';
   const installTag = notInstalled ? '<span class="tag">未注入</span>'
     : single ? `<span class="tag">${esc(single.label)}</span>` : '';
   const disabled = skillStatus(s) === 'off';
-  const offTag = disabled ? '<span class="tag warn">注入已关闭</span>' : '';
+  const offTag = disabled && !primary ? '<span class="tag warn">注入已关闭</span>' : '';
+  const policyTag = primary ? (primary.policyEnforced
+    ? '<span class="tag">随命令生效</span>' : '<span class="tag warn">仅记录</span>') : '';
+  const resetBtn = configured ? '<button data-action="scope-reset">恢复来源默认</button>' : '';
   const categories = (s.categories || []).map(label =>
     `<button type="button" class="tag category-tag" data-action="category" title="编辑分类" aria-label="${esc(s.name)}的分类 ${esc(label)}">${esc(label)}</button>`
   ).join('');
   return `<div class="card${disabled ? ' off' : ''}" data-skill-index="${index}">
     <h3>${esc(s.name)} ${slugTag}</h3>
     <div class="desc" data-action="description">${esc(s.description || '（没有介绍）')}</div>
-    <div class="meta">${scopeTag}${categories}${issues}${untracked}${ver}${offTag}${installTag}
+    <div class="meta">${scopeTag}${categories}${issues}${untracked}${ver}${offTag}${policyTag}${installTag}
       <span class="tag">${s.files} 文件</span>
       <span class="tag">${s.sizeKB} KB</span>
       ${s.mtime ? `<span class="tag">${esc(s.mtime)}</span>` : ''}
@@ -769,11 +883,12 @@ function card(s, mode, index, catalog){
     <div class="path" title="点击打开所在目录" data-action="reveal">${esc(s.definition || s.path)}</div>
     <div class="btns">
       ${injectionBtn}
+      ${resetBtn}
       <button data-action="reveal">打开目录</button>
       ${installBtn}
       ${removeBtn}
     </div>
-    ${skillLocations(s, catalog, s.injection || single?.injection)}
+    ${skillLocations(s, catalog, primary ? null : s.injection || single?.injection)}
   </div>`;
 }
 
@@ -792,10 +907,18 @@ el('cards').addEventListener('click', event => {
   if (action.dataset.action === 'description') action.classList.toggle('open');
   if (action.dataset.action === 'reveal') reveal(skill.path);
   if (action.dataset.action === 'category') openCategory(skill);
-  if (action.dataset.action === 'injection') {
+  if (action.dataset.action === 'injection' || action.dataset.action === 'scope-reset') {
     const index = action.dataset.locationIndex;
+    const scoped = index === undefined ? scopeLocations(skill) : [];
+    if (scoped.length){
+      const enabled = action.dataset.action === 'scope-reset' ? null : scoped.every(item => item.enabled === false);
+      changeScopeInjection(scoped[0].view, scoped.map(item => item.id), enabled, action);
+      return;
+    }
     const injection = index === undefined ? skill.injection : skill.locations?.[Number(index)]?.injection;
-    if (injection) {
+    if (injection?.view){
+      changeScopeInjection(injection.view, [injection.id], injection.enabled === false, action);
+    } else if (injection && action.dataset.action === 'injection') {
       const {scope, relativePath, root, enabled} = injection;
       changeInjection({scope, relativePath, root, enabled: enabled === false}, action);
     }
@@ -878,13 +1001,20 @@ function renderBatchList(id, messages){
 
 function openBatch(enabled){
   if (state.changingInjection || !state.visibleSkills.length) return;
-  const targets = new Map();
+  const sourceTargets = new Map();
+  const scopeTargets = new Map();
   const reminders = new Set();
+  const context = viewContext();
+  const view = context.platform && state.view;
   let unavailable = 0;
   for (const skill of state.visibleSkills){
     const locations = injectionLocations(skill);
     if (!locations.length) unavailable++;
     for (const {injection, label} of locations){
+      if (injection.view){
+        scopeTargets.set(injection.id, {id:injection.id, name:skill.name});
+        continue;
+      }
       const {scope, relativePath, root, fileKey, shared, plugin} = injection;
       if (shared || scope.startsWith('global:')){
         reminders.add('共享目录的开关会影响使用此目录的所有 agent 和工具。');
@@ -894,23 +1024,32 @@ function openBatch(enabled){
       }
       if (scope === 'platform:qwen') reminders.add(qwenReminder);
       const key = fileKey ? 'file|' + fileKey : injectionKey(injection);
-      if (!targets.has(key)){
-        targets.set(key, {scope, relativePath, root, name:label ? `${skill.name} · ${label}` : skill.name});
+      if (!sourceTargets.has(key)){
+        sourceTargets.set(key, {scope, relativePath, root, name:label ? `${skill.name} · ${label}` : skill.name});
       }
     }
   }
-  const items = [...targets.values()];
+  const sourceItems = [...sourceTargets.values()];
+  const scopeItems = [...scopeTargets.values()];
+  const total = sourceItems.length + scopeItems.length;
   const verb = enabled ? '开启' : '关闭';
-  pendingBatch = {enabled, verb, items, unavailable, qwen:reminders.has(qwenReminder)};
+  if (scopeItems.length){
+    reminders.add(context.platform?.id === 'codex'
+      ? '本页设置写入 Codex 的启动或恢复命令；直接启动 Codex 不会应用。'
+      : '标「仅记录」的开关只保存在管理台，客户端仍按来源加载；要立即生效请到来源页开关。');
+  }
+  const policyWord = context.platform?.id === 'codex' ? '本页设置' : '本页记录';
+  pendingBatch = {enabled, verb, view, sourceItems, scopeItems, unavailable, qwen:reminders.has(qwenReminder)};
   el('batchTitle').textContent = `批量${verb}注入`;
-  el('batchSummary').textContent = `将${verb} ${state.visibleSkills.length - unavailable} 项技能的 ${items.length} 个注入位置。`
+  el('batchSummary').textContent = `将${verb} ${state.visibleSkills.length - unavailable} 项技能的 ${total} 个开关。`
+    + (scopeItems.length ? `其中 ${scopeItems.length} 个是${policyWord}，${sourceItems.length} 个直接改来源。` : '')
     + (unavailable ? `${unavailable} 项技能没有注入开关，将跳过。` : '');
   renderBatchList('batchReminders', [...reminders]);
   renderBatchList('batchErrors', []);
   el('batchCancel').hidden = false;
   el('batchCancel').textContent = '取消';
   el('batchConfirm').hidden = false;
-  el('batchConfirm').textContent = items.length ? `确认${verb}` : '查看结果';
+  el('batchConfirm').textContent = total ? `确认${verb}` : '查看结果';
   el('batchConfirm').className = enabled ? 'primary' : 'danger';
   el('ovBatch').classList.add('on');
   el('batchCancel').focus();
@@ -918,35 +1057,53 @@ function openBatch(enabled){
 
 async function runBatch(){
   if (!pendingBatch || state.changingInjection) return;
-  const {enabled, verb, items, unavailable, qwen} = pendingBatch;
+  const {enabled, verb, view, sourceItems, scopeItems, unavailable, qwen} = pendingBatch;
   pendingBatch = null;
   state.changingInjection = batchRunning = true;
   el('batchCancel').hidden = el('batchConfirm').hidden = true;
   renderBatchList('batchReminders', []);
   const limit = state.data.batchLimit || 500;
-  let changed = 0, skipped = 0;
+  let changed = 0, skipped = 0, done = 0;
   const errors = [];
-  for (let start = 0; start < items.length; start += limit){
-    const chunk = items.slice(start, start + limit);
-    el('batchSummary').textContent = `正在${verb}注入，已处理 ${start} / ${items.length} 个位置…`;
+  const total = sourceItems.length + scopeItems.length;
+  for (let start = 0; start < sourceItems.length; start += limit){
+    const chunk = sourceItems.slice(start, start + limit);
+    el('batchSummary').textContent = `正在${verb}来源，已处理 ${done} / ${total} 个开关…`;
     try {
       const response = await api('/api/injection-batch', {enabled, items:chunk});
       if (!response.ok) throw new Error(response.error || '批量请求失败');
       changed += response.changed;
       skipped += response.skipped;
-      for (const result of response.results){
+      for (const result of response.results || []){
         if (!result.ok) errors.push(`${result.name}：${result.error}`);
       }
     } catch (err) {
       for (const item of chunk) errors.push(`${item.name}：${err.message || '未收到结果，请查看刷新后的状态'}`);
     }
+    done += chunk.length;
   }
-  el('batchSummary').textContent = '正在刷新注入状态…';
-  await refresh();
+  for (let start = 0; start < scopeItems.length; start += limit){
+    const chunk = scopeItems.slice(start, start + limit);
+    el('batchSummary').textContent = `正在${verb}本页记录，已处理 ${done} / ${total} 个开关…`;
+    try {
+      const response = await saveScopeInjection(view, chunk.map(item => item.id), enabled);
+      changed += response.changed;
+      skipped += response.skipped;
+    } catch (err) {
+      for (const item of chunk) errors.push(`${item.name}：${err.message || '未收到结果，请查看刷新后的状态'}`);
+    }
+    done += chunk.length;
+  }
+  if (sourceItems.length){
+    el('batchSummary').textContent = '正在刷新注入状态…';
+    await refresh();
+  } else {
+    render();
+  }
   state.changingInjection = batchRunning = false;
   el('batchTitle').textContent = `批量${verb}结果`;
   el('batchSummary').textContent = `成功 ${changed}，失败 ${errors.length}，跳过 ${skipped + unavailable}。`
-    + ` ${skipped} 个位置已处于目标状态，${unavailable} 项技能没有注入开关。`;
+    + ` ${skipped} 个开关已处于目标状态，${unavailable} 项技能没有注入开关。`;
   renderBatchList('batchReminders', qwen ? [qwenReminder] : []);
   renderBatchList('batchErrors', errors);
   el('batchCancel').hidden = false;
@@ -961,6 +1118,34 @@ el('batchConfirm').onclick = runBatch;
 async function reveal(path){
   const r = await api('/api/open', {path});
   if (!r.ok) toast('打不开：' + path, 'bad');
+}
+
+async function saveScopeInjection(view, items, enabled){
+  const response = await api('/api/scope-injection', {view, items, enabled});
+  if (!response.ok) throw new Error(response.error || '保存本页设置失败');
+  ++scanRequest;
+  state.data.scopeError = '';
+  state.data.scopeOverrides = {...state.data.scopeOverrides, ...response.scopeOverrides};
+  return response;
+}
+
+async function changeScopeInjection(view, items, enabled, button){
+  if (state.changingInjection) return;
+  state.changingInjection = true;
+  button.disabled = true;
+  try {
+    await saveScopeInjection(view, items, enabled);
+    render();
+    const enforced = viewContext().platform?.id === 'codex';
+    toast(enabled === null ? '已恢复本页来源默认设置'
+      : enforced ? '已保存本页设置，启动或恢复命令会应用'
+      : '已保存本页记录（客户端暂未接入，加载仍按来源）', 'ok');
+  } catch (error) {
+    toast(error.message || '保存本页设置失败', 'bad');
+  } finally {
+    state.changingInjection = false;
+    button.disabled = false;
+  }
 }
 
 async function changeInjection(payload, button){
@@ -984,8 +1169,8 @@ async function changeInjection(payload, button){
 }
 
 el('folderActions').addEventListener('change', event => {
-  if (event.target.id !== 'folderAgent') return;
-  state.folderAgent = event.target.value;
+  if (event.target.id !== 'folderTarget') return;
+  state.folderTarget = event.target.value;
   render();
 });
 
@@ -995,22 +1180,129 @@ el('folderActions').addEventListener('click', event => {
   if (!button || !folder) return;
   const action = button.dataset.folderAction;
   if (action === 'open') reveal(folder.path);
-  if (action === 'install') openFolderForm(folder.path, state.folderAgent);
+  if (action === 'install') openFolderForm(folder.path, state.folderTarget);
+  if (action === 'remove') openFolderRemove(folder);
   if (action === 'enable' || action === 'disable') {
-    changeInjection({folderId:folder.id, agentId:state.folderAgent, enabled:action === 'enable'}, button);
+    changeInjection({folderId:folder.id, targetId:state.folderTarget, enabled:action === 'enable'}, button);
   }
 });
+
+function openFolderRemove(folder){
+  el('folderRemoveTitle').textContent = '移除管理与注入';
+  el('folderRemoveInfo').textContent = folder.path;
+  el('folderRemoveDetails').textContent = '源文件夹和其他登记项会保留。这条记录安装的副本将移到可找回的位置；归属不明的副本会保留在原处。';
+  el('folderRemoveGo').dataset.id = folder.id;
+  el('folderRemoveGo').hidden = false;
+  el('folderRemoveClose').textContent = '取消';
+  el('ovFolderRemove').classList.add('on');
+  el('folderRemoveClose').focus();
+}
+
+el('folderRemoveGo').onclick = async () => {
+  const button = el('folderRemoveGo');
+  if (state.changingInjection) return;
+  state.changingInjection = button.disabled = true;
+  try {
+    const result = await api('/api/folders/remove', {folderId:button.dataset.id});
+    if (!result.ok) return toast(result.error || '移除失败', 'bad');
+    if (state.view === 'folder:' + button.dataset.id) {
+      state.view = 'overview';
+      state.folderTarget = '';
+    }
+    const retained = result.retained || [];
+    el('folderRemoveTitle').textContent = '已移除文件夹登记';
+    el('folderRemoveInfo').textContent = `已撤回 ${result.removed} 处注入，${retained.length} 处保留原状。`;
+    el('folderRemoveDetails').innerHTML =
+      (result.archives.length ? '<p>副本保留位置</p><ul class="batch-list">' +
+        result.archives.map(path => `<li>${esc(path)}</li>`).join('') + '</ul>' : '') +
+      (retained.length ? '<p>保留在原处</p><ul class="batch-list">' +
+        retained.map(item => `<li>${esc(item.path)} / ${esc(item.slug)} · ${esc(item.reason)}</li>`).join('') + '</ul>' : '');
+    button.hidden = true;
+    el('folderRemoveClose').textContent = '关闭';
+    await refresh();
+  } catch {
+    toast('移除请求失败，请重新扫描确认状态', 'bad');
+  } finally {
+    state.changingInjection = button.disabled = false;
+  }
+};
+
+function installTargetKind(target){
+  if (target.view.startsWith('platform:')) return '用户技能（对该工具所有项目生效）';
+  return target.platform === 'openbot' ? '助手' : '项目';
+}
+
+function uniqueSuffixes(entries){
+  const hints = new Map();
+  const segments = entries.map(entry => String(entry.path || '').split(/[\\/]+/).filter(Boolean));
+  for (let length = 1; length <= 8 && hints.size < entries.length; length++){
+    const tails = segments.map(parts => parts.slice(-length).join('\\'));
+    const counts = {};
+    for (const tail of tails) counts[tail] = (counts[tail] || 0) + 1;
+    tails.forEach((tail, index) => { if (counts[tail] === 1) hints.set(entries[index].key, tail); });
+  }
+  for (const entry of entries) if (!hints.has(entry.key)) hints.set(entry.key, String(entry.path || ''));
+  return hints;
+}
+
+function renderInstallTargets(explicit = ''){
+  const {platform, group} = viewContext();
+  const preferredView = group && platform ? branchView(platform.id, group) : platform && 'platform:' + platform.id;
+  const targets = state.data.installTargets || [];
+  const selected = explicit || targets.find(target => target.view === preferredView)?.id;
+  const groups = state.data.platforms.map(tool => {
+    const seenPaths = new Set();
+    const items = targets.filter(target => target.platform === tool.id)
+      .filter(target => {
+        const key = target.label + '\u0000' + target.path;
+        if (seenPaths.has(key)) return false;
+        seenPaths.add(key);
+        return true;
+      });
+    if (!items.length) return '';
+    const kinds = new Map();
+    for (const target of items){
+      const kind = installTargetKind(target);
+      if (!kinds.has(kind)) kinds.set(kind, []);
+      kinds.get(kind).push(target);
+    }
+    const body = [...kinds].map(([kind, list]) => {
+      const counts = {};
+      for (const target of list) counts[target.label] = (counts[target.label] || 0) + 1;
+      const hints = uniqueSuffixes(list.filter(target => counts[target.label] > 1)
+        .map(target => ({key: target.id, path: target.path})));
+      return `<div class="target-kind">${esc(kind)}</div>` + list.map(target =>
+        `<label title="${esc(target.path)}"><input type="checkbox" value="${esc(target.id)}"
+          ${target.id === selected ? 'checked' : ''}> <span>${esc(target.label)}${hints.has(target.id)
+            ? `<small class="target-path">${esc(hints.get(target.id))}</small>` : ''}</span></label>`).join('');
+    }).join('');
+    return `<fieldset class="target-group"><legend>${esc(tool.label)}</legend>${body}</fieldset>`;
+  }).join('');
+  return groups + `<div class="target-summary" aria-live="polite"></div>`;
+}
+
+function updateTargetSummary(container){
+  const summary = container.querySelector('.target-summary');
+  if (!summary) return;
+  const chosen = [...container.querySelectorAll('input:checked')].map(input =>
+    input.closest('fieldset')?.querySelector('legend')?.textContent.trim()).filter(Boolean);
+  const tools = new Set(chosen);
+  summary.textContent = chosen.length
+    ? `已选 ${chosen.length} 处注入位置${tools.size > 1 ? `，分布在 ${tools.size} 个工具` : ''}。`
+    : '未选注入位置：只登记文件夹，不复制技能。';
+}
 
 function openInstall(json, action){
   const src = JSON.parse(json);
   const activate = action.startsWith('安装并开启');
-  el('instTitle').textContent = activate ? '安装并开启注入' : '装到哪些 agent';
+  el('instTitle').textContent = activate ? '安装并开启注入' : '选择安装位置';
   el('instGo').textContent = activate ? '安装并开启' : '复制';
   el('instSub').textContent = `来源：${src.name}（${src.scope}）`;
-  el('instAs').value = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/.test(src.slug) ? src.slug : '';
-  el('instTargets').innerHTML = state.data.agents.map(a =>
-    `<label><input type="checkbox" value="${esc(a.id)}"> ${esc(a.name)} <span style="color:#718096">(${a.skills.length})</span></label>`
-  ).join('') || '<div class="empty">没有 agent</div>';
+  el('instAs').value = '';
+  el('instAs').placeholder = src.slug || 'my-skill';
+  el('instOverwrite').checked = false;
+  el('instTargets').innerHTML = renderInstallTargets();
+  updateTargetSummary(el('instTargets'));
   el('ovInstall').classList.add('on');
   el('instGo').dataset.json = json;
 }
@@ -1018,13 +1310,13 @@ function openInstall(json, action){
 el('instGo').onclick = async () => {
   const src = JSON.parse(el('instGo').dataset.json);
   const targets = [...el('instTargets').querySelectorAll('input:checked')].map(i => i.value);
-  if (!targets.length) return toast('先勾一个 agent', 'bad');
+  if (!targets.length) return toast('请选择安装位置', 'bad');
   el('instGo').disabled = true;
   const r = await api('/api/install', {source:{scope:src.scope, slug:src.slug, relativePath:src.relativePath},
     as:el('instAs').value.trim(), targets, overwrite:el('instOverwrite').checked});
   el('instGo').disabled = false;
   closeModals();
-  if (r.ok) toast(`已复制到 ${targets.length} 个 agent`, 'ok');
+  if (r.ok) toast(`已处理 ${r.results.length} 个安装位置`, 'ok');
   else {
     const bad = (r.results || []).filter(x => !x.ok);
     toast(bad.length ? `失败：${bad.map(b => b.error).join('；')}` : (r.error || '失败'), 'bad');
@@ -1040,15 +1332,14 @@ async function removeSkill(json){
   await refresh();
 }
 
-function openFolderForm(path = '', agentId = ''){
+function openFolderForm(path = '', targetId = ''){
   if (!state.data) return;
   el('fpPath').value = path;
   el('fpAs').value = '';
   el('fpOptions').open = false;
   el('fpOverwrite').checked = false;
-  el('fpTargets').innerHTML = state.data.agents.map(a =>
-    `<label><input type="checkbox" value="${esc(a.id)}"${a.id === agentId ? ' checked' : ''}> ${esc(a.name)}</label>`
-  ).join('');
+  el('fpTargets').innerHTML = renderInstallTargets(targetId);
+  updateTargetSummary(el('fpTargets'));
   el('ovFromPath').classList.add('on');
   el('fpPath').focus();
 }
@@ -1072,7 +1363,7 @@ el('fpForm').onsubmit = async event => {
     const installed = r.results.filter(x => x.ok && !x.skipped);
     const skipped = r.results.filter(x => x.skipped).length;
     state.view = 'folder:' + r.folderId;
-    state.folderAgent = '';
+    state.folderTarget = '';
     el('q').value = state.q = '';
     closeModals();
     let message = `文件夹有 ${r.count} 项技能`;
@@ -1129,13 +1420,36 @@ function selectView(e){
     state.expandedNav.add(view);
   }
   state.view = view;
-  state.folderAgent = '';
+  state.folderTarget = '';
   render();
   el('nav').querySelector('[aria-current="page"]')?.focus({preventScroll:true});
 }
 for (const id of ['nav', 'pathbar', 'sessionDetails']) el(id).addEventListener('click', selectView);
 
+el('nav').addEventListener('click', event => {
+  const button = event.target.closest('[data-folder-remove]');
+  if (!button) return;
+  const folder = state.data?.folders?.find(item => item.id === button.dataset.folderRemove);
+  if (folder) openFolderRemove(folder);
+});
+
+el('viewHint').addEventListener('click', async event => {
+  const command = event.target.closest('[data-codex-command]')?.dataset.codexCommand;
+  if (!command) return;
+  try {
+    await navigator.clipboard.writeText(command);
+    toast('已复制，在终端运行时应用本页设置', 'ok');
+  } catch {
+    window.prompt('复制到终端运行', command);
+  }
+});
+
 el('q').addEventListener('input', e => { state.q = e.target.value; render(); });
+for (const id of ['instTargets', 'fpTargets']){
+  el(id).addEventListener('change', event => {
+    if (event.target.matches('input[type=checkbox]')) updateTargetSummary(el(id));
+  });
+}
 el('categoryFilters').addEventListener('click', event => {
   const category = event.target.closest('[data-category]')?.dataset.category;
   if (!category) return;

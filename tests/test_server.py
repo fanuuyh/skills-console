@@ -224,7 +224,7 @@ class PlatformInjectionTests(SandboxCase):
         roots["antigravity"] = [server.SkillRoot(root, "共享链接", max_depth=1)]
 
         def injection():
-            platform = server.scan_platforms(roots, [], {})[-1]
+            platform = next(item for item in server.scan_platforms(roots, [], {}) if item["id"] == "antigravity")
             return platform["skills"][0]["injection"]
 
         self.assertEqual(injection()["mechanism"], "link")
@@ -270,6 +270,108 @@ class PlatformInjectionTests(SandboxCase):
         root.mkdir(parents=True)
         (root / ".cloud-skills.json").write_text("{}", encoding="utf-8")
         self.assertEqual(server.set_qwen_enabled(root, "nope", False), (False, False))
+
+
+class FolderRegistrationTests(SandboxCase):
+    def setUp(self):
+        super().setUp()
+        self.agents = self.case_dir / "agents"
+        self.agent = self.agents / "agent-demo"
+        self.agent.mkdir(parents=True)
+        for name, value in {
+            "AGENTS_DIR": self.agents, "FOLDERS_FILE": self.case_dir / "folders.json",
+        }.items():
+            mock = patch.object(server, name, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def add_folder(self, root, **data):
+        return server.import_folder({"path": str(root), "targets": ["agent-demo"], **data})
+
+    def test_duplicate_skills_in_two_folders_remove_only_their_own_copy(self):
+        first_root = self.case_dir / "one"
+        second_root = self.case_dir / "two"
+        first_source = write_skill(first_root, "demo", "Demo", "Same content")
+        second_source = write_skill(second_root, "demo", "Demo", "Same content")
+        first = self.add_folder(first_root)
+        second = self.add_folder(second_root)
+        first_slot = first["results"][0]["slug"]
+        second_slot = second["results"][0]["slug"]
+        self.assertNotEqual(first_slot, second_slot)
+
+        result = server.remove_folder_registration({"folderId": first["folderId"]})
+        self.assertEqual(result["removed"], 1)
+        self.assertEqual(result["retained"], [])
+        self.assertEqual(set(server.registered_folders()), {second["folderId"]})
+        for skills in server.skill_dirs(self.agent):
+            self.assertFalse((skills / first_slot).exists())
+            self.assertEqual((skills / second_slot / "SKILL.md").read_bytes(), second_source.read_bytes())
+        self.assertEqual(first_source.read_bytes(), second_source.read_bytes())
+        self.assertEqual(server.registered_folders()[second["folderId"]]["installs"]["agent-demo"],
+                         {"demo/SKILL.md": second_slot})
+
+    def test_removing_a_nested_registration_preserves_the_other_copy_and_both_sources(self):
+        root = self.case_dir / "collection"
+        nested = root / "nested"
+        original = write_skill(nested, "demo", "Demo", "Shared skill")
+        first = self.add_folder(root)
+        second = self.add_folder(nested)
+        self.assertTrue(second["results"][0]["ok"])
+        first_slot = first["results"][0]["slug"]
+        second_slot = second["results"][0]["slug"]
+        self.assertNotEqual(first_slot, second_slot)
+
+        result = server.remove_folder_registration({"folderId": second["folderId"]})
+        self.assertEqual(result["removed"], 1)
+        self.assertEqual(result["retained"], [])
+        self.assertEqual(set(server.registered_folders()), {first["folderId"]})
+        for skills in server.skill_dirs(self.agent):
+            self.assertEqual((skills / first_slot / "SKILL.md").read_bytes(), original.read_bytes())
+            self.assertFalse((skills / second_slot).exists())
+        self.assertEqual(len(result["archives"]), 2)
+        for archive in result["archives"]:
+            self.assertEqual((Path(archive) / second_slot / "SKILL.md").read_bytes(), original.read_bytes())
+
+    def test_legacy_registration_preserves_modified_copy_and_withdraws_matching_copy(self):
+        root = self.case_dir / "collection"
+        original = write_skill(root, "demo", "Demo", "Source skill")
+        primary, mirror = server.skill_dirs(self.agent)
+        primary_copy = write_skill(primary, "demo", "Mine", "Unrelated replacement")
+        mirror_copy = write_skill(mirror, "demo", "Demo", "Source skill")
+        server.save_folders({"legacy": {"path": str(root), "installs": {
+            "agent-demo": {"demo/SKILL.md": "demo"},
+        }}})
+
+        result = server.remove_folder_registration({"folderId": "legacy"})
+        self.assertEqual(result["removed"], 0)
+        self.assertTrue(result["retained"])
+        self.assertTrue(primary_copy.is_file() and mirror_copy.is_file() and original.is_file())
+        self.assertEqual(server.registered_folders(), {})
+
+    def test_qoder_global_folder_install_and_withdrawal(self):
+        root = self.case_dir / "collection"
+        original = write_skill(root, "demo", "Demo", "Source skill")
+        homes = server.tool_homes()
+        homes["qoder-cn"] = self.case_dir / "qoder"
+        with patch.object(server, "tool_homes", return_value=homes):
+            added = self.add_folder(root, targets=["platform:qoder-cn"])
+            copy = homes["qoder-cn"] / "skills" / "demo" / "SKILL.md"
+            self.assertEqual(copy.read_bytes(), original.read_bytes())
+            result = server.remove_folder_registration({"folderId": added["folderId"]})
+            self.assertEqual(result["removed"], 1)
+            self.assertFalse(copy.exists())
+        self.assertTrue(original.is_file())
+
+    def test_remove_rolls_back_when_registration_cannot_be_saved(self):
+        root = self.case_dir / "collection"
+        write_skill(root, "demo", "Demo", "Source skill")
+        added = self.add_folder(root)
+        with patch.object(server, "save_folders", side_effect=OSError("disk error")):
+            with self.assertRaises(OSError):
+                server.remove_folder_registration({"folderId": added["folderId"]})
+        self.assertIn(added["folderId"], server.registered_folders())
+        for skills in server.skill_dirs(self.agent):
+            self.assertTrue((skills / "demo" / "SKILL.md").is_file())
 
 
 class ProjectSessionTests(SandboxCase):
@@ -331,12 +433,27 @@ class ProjectSessionTests(SandboxCase):
             connection.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)",
                                ("agy-a", "Antigravity 会话", "2026-01-01T09:00:00Z", None, "a"))
         connection.close()
+        qoder_db = home / "com.qodercn.app.stable" / "main.sqlite"
+        qoder_db.parent.mkdir()
+        with sqlite3.connect(qoder_db) as connection:
+            connection.execute("CREATE TABLE workspaces(workspace_id, name, root_paths_json, deleted_at)")
+            connection.execute("CREATE TABLE chat_sessions("
+                               "session_id, title, cwd, workspace_id, updated_at, archived, deleted_at)")
+            connection.execute("INSERT INTO workspaces VALUES (?, ?, ?, NULL)",
+                               ("workspace", "Qoder 项目", json.dumps([cwd])))
+            connection.execute("INSERT INTO chat_sessions VALUES (?, ?, ?, ?, ?, 0, NULL)",
+                               ("qoder-a", "Qoder CN 会话", cwd, "workspace", "2026-01-01T09:00:00Z"))
+        connection.close()
+        write_skill(project / ".qoder" / "skills", "qoder-local", "Qoder local", "Project-bound skill")
+        write_skill(homes["qoder-cn"] / "skills", "qoder-global", "Qoder global", "User skill")
         with patch.object(server, "DB_PATH", db), patch.object(server, "AGENTS_DIR", agents), \
-                patch.object(server, "tool_homes", return_value=homes):
+                patch.object(server, "APPDATA", home), patch.object(server, "tool_homes", return_value=homes):
             data = server.inventory()
 
         self.assertEqual(data["agents"][0]["sessions"][0]["title"], "OpenBot 会话")
-        for platform, label in zip(data["platforms"][1:], ("DSH ", "WorkBuddy ", "Codex ", "千问", "Antigravity ")):
+        for platform, label in zip(
+            data["platforms"][1:], ("DSH ", "WorkBuddy ", "Codex ", "千问", "Antigravity ", "Qoder CN "), strict=True,
+        ):
             with self.subTest(platform=platform["id"]):
                 group, = platform["projects"]
                 session, = group["sessions"]
@@ -345,6 +462,125 @@ class ProjectSessionTests(SandboxCase):
                 self.assertNotIn("preview", session)
                 self.assertTrue(any(group["id"] in skill["projectIds"] for skill in platform["skills"]))
         self.assertNotIn("codex", data["platforms"][0]["paths"])
+        self.assertTrue(any(target["platform"] == "qoder-cn" and target["view"].startswith("project:")
+                            for target in data["installTargets"]))
+
+
+class ScopedInjectionTests(SandboxCase):
+    def setUp(self):
+        super().setUp()
+        self.policy = self.case_dir / "injection-scopes.sqlite3"
+        overrides_path = patch.object(server, "INJECTION_SCOPES_DB", self.policy)
+        overrides_path.start()
+        self.addCleanup(overrides_path.stop)
+        self.shared = write_skill(server.GLOBAL_AGENTS, "shared-format", "shared-format", "Shared skill")
+        self.project = self.case_dir / "project-a"
+        self.project.mkdir()
+        self.project_only = write_skill(self.project / ".agents" / "skills", "local", "local", "Local skill")
+        self.other_project = self.case_dir / "project-b"
+        self.other_project.mkdir()
+        self.agent = {"id": "agent-scoped-a", "name": "Agent A", "path": str(self.case_dir / "agent-a"),
+                      "skills": []}
+        self.other_agent = {"id": "agent-scoped-b", "name": "Agent B", "path": str(self.case_dir / "agent-b"),
+                           "skills": []}
+        self.groups = [
+            {"id": "first", "name": "Project A", "paths": [str(self.project)], "sessions": [{"id": "a"}, {"id": "b"}]},
+            {"id": "second", "name": "Project B", "paths": [str(self.other_project)], "sessions": [{"id": "c"}]},
+        ]
+        projects = patch.object(server, "tool_projects", return_value={
+            tool: self.groups for tool in server.PLATFORMS if tool != "openbot"
+        })
+        scan_agents = patch.object(server, "scan_agents", return_value=[self.agent, self.other_agent])
+        sessions = patch.object(server, "openbot_sessions", return_value={self.agent["id"]: [{"id": "openbot-a"}]})
+        for mock in (projects, scan_agents, sessions):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    @staticmethod
+    def skill_id(snapshot, view, name):
+        return next(s["injection"]["id"] for s in server.skills_for_scope(snapshot, view) if s["name"] == name)
+
+    def test_session_override_leaves_shared_file_related_views_and_other_tools_unchanged(self):
+        first = "session:dsh:first:a"
+        second = "session:dsh:first:b"
+        parent = "project:dsh:first"
+        peers = (second, parent, "project:dsh:second", "platform:dsh", "project:codex:first",
+                 "agent:agent-scoped-a", "session:openbot:agent-scoped-a:openbot-a")
+        snapshot = server.inventory()
+        source = self.skill_id(snapshot, first, "shared-format")
+        self.assertEqual(source, self.skill_id(snapshot, second, "shared-format"))
+        private = self.skill_id(snapshot, first, "local")
+        original_contents = self.shared.read_bytes()
+        response = server.update_scope_injection({"view": first, "items": [source, private], "enabled": False})
+        self.assertEqual(response["changed"], 2)
+        self.assertEqual(server.read_scope_overrides(), {first: {source: False, private: False}})
+        updated = server.inventory()
+        for view in peers:
+            self.assertNotIn(view, updated["scopeOverrides"])
+            self.assertTrue(any(s["name"] == "shared-format" and s["injection"]["enabled"]
+                                for s in server.skills_for_scope(updated, view)))
+        self.assertEqual(self.shared.read_bytes(), original_contents)
+        self.assertTrue(self.project_only.is_file())
+
+    def test_tool_project_assistant_and_session_apply_only_their_own_setting(self):
+        snapshot = server.inventory()
+        views = ("platform:dsh", "project:dsh:first", "session:dsh:first:a",
+                 "platform:openbot", "agent:agent-scoped-a", "session:openbot:agent-scoped-a:openbot-a")
+        for view, enabled in zip(views, (False, True, False, False, True, False)):
+            source = self.skill_id(snapshot, view, "shared-format")
+            server.update_scope_injection({"view": view, "items": [source], "enabled": enabled})
+        source = self.skill_id(snapshot, "agent:agent-scoped-a", "shared-format")
+        self.assertTrue(server.read_scope_overrides()["agent:agent-scoped-a"][source])
+        self.assertNotIn("agent:agent-scoped-b", server.read_scope_overrides())
+        result = server.update_scope_injection({"view": "agent:agent-scoped-a", "items": [source], "enabled": None})
+        self.assertEqual(result["scopeOverrides"], {"agent:agent-scoped-a": {}})
+        self.assertEqual(set(server.read_scope_overrides()), set(views) - {"agent:agent-scoped-a"})
+        self.assertTrue(self.shared.is_file())
+
+    def test_invalid_scope_or_foreign_source_leaves_settings_untouched(self):
+        snapshot = server.inventory()
+        source = self.skill_id(snapshot, "project:dsh:first", "local")
+        for view in ("project:dsh:second", "platform:dsh", "session:dsh:second:a", "project:openbot:first"):
+            with self.subTest(view=view), self.assertRaises(ValueError):
+                server.update_scope_injection({"view": view, "items": [source], "enabled": False})
+        self.assertFalse(self.policy.exists())
+
+    def test_source_id_survives_edit_and_source_disable_and_corrupt_policy_is_preserved(self):
+        view = "project:dsh:first"
+        source = self.skill_id(server.inventory(), view, "local")
+        self.project_only.write_text("---\nname: local\ndescription: Edited\n---\n", encoding="utf-8")
+        server.set_file_injection(self.project_only, False)
+        self.assertEqual(self.skill_id(server.inventory(), view, "local"), source)
+        self.policy.write_text("broken", encoding="utf-8")
+        self.assertTrue(server.inventory()["scopeError"])
+        with self.assertRaises(ValueError):
+            server.update_scope_injection({"view": view, "items": [source], "enabled": False})
+        self.assertEqual(self.policy.read_text(encoding="utf-8"), "broken")
+
+    def test_codex_resume_passes_only_the_selected_sessions_changes(self):
+        view = "session:codex:first:a"
+        fixture_id = "919e94a9-09ff-461d-8b13-8ef537a93376"
+        project = {**self.groups[0], "sessions": [
+            {"id": "a", "runtimeId": fixture_id, "cwd": str(self.project)},
+        ]}
+        snapshot = server.inventory()
+        source = self.skill_id(snapshot, view, "shared-format")
+        snapshot["scopeOverrides"] = {view: {source: False}}
+        native = [{"name": "already-disabled", "enabled": False}]
+        with patch.object(server, "inventory", return_value=snapshot), \
+                patch.object(server, "codex_projects", return_value=[project]), \
+                patch.object(server, "codex_executable", return_value="codex"), \
+                patch.object(server, "codex_skill_config", return_value=native), \
+                patch.object(server.subprocess, "call", return_value=0) as launch:
+            self.assertEqual(server.run_codex_scope(view), 0)
+            args = launch.call_args.args[0]
+            self.assertEqual(args[:5], ["codex", "resume", fixture_id, "--cd", str(self.project)])
+            self.assertEqual(args[-1], server.encode_codex_skill_config(
+                native + [{"path": str(self.shared), "enabled": False}],
+            ))
+            self.assertEqual(server.run_codex_scope("project:codex:first"), 0)
+            self.assertEqual(launch.call_args.args[0], ["codex", "--cd", str(self.project)])
+        self.assertTrue(self.shared.is_file())
 
 
 class CategoryTests(SandboxCase):

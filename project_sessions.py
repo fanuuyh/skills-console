@@ -226,7 +226,7 @@ def workbuddy_projects(root):
     return projects.result()
 
 
-def codex_projects(root):
+def codex_projects(root, *, include_runtime=False):
     projects = Projects()
     state = read_json_object(root / ".codex-global-state.json")
     index, imported_ids = {}, set()
@@ -256,7 +256,14 @@ def codex_projects(root):
         else:
             group = projects.group(paths=[cwd])
         add_session(group["sessions"], sid, title, updated, archived)
-        imported_ids.add(sid)
+        if isinstance(sid, str) and sid:
+            if include_runtime:
+                info = group["sessions"][record_id(sid)]
+                info["runtimeId"] = sid
+                workspace = local_path(cwd)
+                if workspace:
+                    info["cwd"] = str(workspace)
+            imported_ids.add(sid)
 
     versions = [path for path in root.glob("state_*.sqlite") if path.stem[6:].isdigit()]
     db_path = max(versions, key=lambda path: int(path.stem[6:]), default=root / "state_5.sqlite")
@@ -341,4 +348,35 @@ def antigravity_projects(root):
                     paths = [uris]
                 group = projects.group(paths=paths if isinstance(paths, list) else ())
             add_session(group["sessions"], sid, title, updated)
+    return projects.result()
+
+
+def qoder_projects(root, desktop_db):
+    projects = Projects()
+    workspaces = {}
+    for key, name, encoded in sqlite_rows(
+        desktop_db, "SELECT workspace_id, name, root_paths_json FROM workspaces WHERE deleted_at IS NULL",
+    ):
+        try:
+            paths = json.loads(encoded)
+        except (ValueError, TypeError):
+            continue
+        workspaces[key] = projects.group(name, paths if isinstance(paths, list) else [])
+    for sid, title, cwd, workspace_id, updated, archived in sqlite_rows(
+        desktop_db, "SELECT session_id, title, cwd, workspace_id, updated_at, archived "
+        "FROM chat_sessions WHERE deleted_at IS NULL",
+    ):
+        group = workspaces.get(workspace_id) or projects.group(paths=[cwd])
+        add_session(group["sessions"], sid, title, updated, archived)
+    for path in (root / "projects").glob("*/*.jsonl"):
+        cwd = title = ""
+        for row in json_lines(path, max_lines=80):
+            cwd = cwd or row.get("cwd")
+            title = title or row.get("customTitle") or row.get("title")
+            if not title and row.get("type") == "user":
+                title = short_label(as_object(row.get("message")).get("content"))
+            if cwd and title:
+                break
+        group = projects.group(paths=[cwd], key="" if local_path(cwd) else f"qoder-cli:{path.parent.name}")
+        add_session(group["sessions"], path.stem, title, mtime(path))
     return projects.result()
